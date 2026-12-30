@@ -137,30 +137,67 @@ impl AudioPlayer {
     }
 }
 
-/// Plays a short `.wav` sound effect on a background thread (used by Soundboard / alerts).
-pub fn play_wav_async(path: std::path::PathBuf, device_selector: Option<String>) {
+/// Plays a `.wav` (native via `hound`) or `.mp3`/`.ogg`/`.flac`/`.m4a`/`.opus`
+/// (decoded via `ffmpeg`) sound effect on a background thread.
+pub fn play_audio_async(path: std::path::PathBuf, device_selector: Option<String>) {
     std::thread::spawn(move || {
-        let Ok(mut reader) = hound::WavReader::open(&path) else {
-            return;
-        };
-        let spec = reader.spec();
-        let src_rate = spec.sample_rate;
-        let channels = spec.channels.max(1) as usize;
-        let raw_samples: Vec<f32> = match spec.sample_format {
-            hound::SampleFormat::Int => {
-                let max_val = (1i64 << (spec.bits_per_sample.saturating_sub(1).max(1))) as f32;
-                reader
-                    .samples::<i32>()
-                    .filter_map(Result::ok)
-                    .map(|s| s as f32 / max_val)
-                    .collect()
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_lowercase())
+            .unwrap_or_default();
+
+        let (mono, src_rate) = if ext == "wav" {
+            let Ok(mut reader) = hound::WavReader::open(&path) else {
+                return;
+            };
+            let spec = reader.spec();
+            let src_rate = spec.sample_rate;
+            let channels = spec.channels.max(1) as usize;
+            let raw_samples: Vec<f32> = match spec.sample_format {
+                hound::SampleFormat::Int => {
+                    let max_val = (1i64 << (spec.bits_per_sample.saturating_sub(1).max(1))) as f32;
+                    reader
+                        .samples::<i32>()
+                        .filter_map(Result::ok)
+                        .map(|s| s as f32 / max_val)
+                        .collect()
+                }
+                hound::SampleFormat::Float => {
+                    reader.samples::<f32>().filter_map(Result::ok).collect()
+                }
+            };
+            let mono: Vec<f32> = raw_samples
+                .chunks(channels)
+                .map(|frame| frame.iter().copied().sum::<f32>() / (frame.len() as f32))
+                .collect();
+            (mono, src_rate)
+        } else {
+            let mut cmd = std::process::Command::new("ffmpeg");
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
             }
-            hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
+            let Ok(output) = cmd
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args(["-f", "f32le", "-ac", "1", "-ar", "48000", "pipe:1"])
+                .output()
+            else {
+                return;
+            };
+            if !output.status.success() || output.stdout.is_empty() {
+                return;
+            }
+            let mono: Vec<f32> = output
+                .stdout
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect();
+            (mono, 48_000u32)
         };
-        let mono: Vec<f32> = raw_samples
-            .chunks(channels)
-            .map(|frame| frame.iter().copied().sum::<f32>() / (frame.len() as f32))
-            .collect();
+
         if mono.is_empty() {
             return;
         }

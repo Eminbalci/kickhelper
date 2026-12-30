@@ -11,7 +11,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
-use crate::audio::{AudioPlayer, list_output_devices, play_wav_async};
+use crate::audio::{AudioPlayer, list_output_devices, play_audio_async};
 use crate::clip_recorder::{
     ClipRecorderConfig, ClipRecorderEngine, HOTKEY_OPTIONS, hotkey_label,
 };
@@ -93,6 +93,7 @@ struct LiveSettings {
     hype_enabled: bool,
     hype_threshold: usize,
     banned_words_csv: String,
+    soundboard_dir: String,
 }
 
 enum BackendCmd {
@@ -143,7 +144,7 @@ struct SavedSession {
     hype_enabled: bool,
     hype_threshold: u32,
     banned_words: String,
-    soundboard_paths: Vec<String>,
+    soundboard_dir: String,
     overlay_port: u16,
 }
 
@@ -180,10 +181,42 @@ impl Default for SavedSession {
             hype_enabled: true,
             hype_threshold: 8,
             banned_words: String::new(),
-            soundboard_paths: Vec::new(),
+            soundboard_dir: String::new(),
             overlay_port: 8790,
         }
     }
+}
+
+fn scan_soundboard_dir(dir: &str) -> Vec<(String, PathBuf)> {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(trimmed) else {
+        return Vec::new();
+    };
+    let mut sounds = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "mp3" | "wav" | "ogg" | "flac" | "m4a" | "opus") {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                let cmd = format!("!{}", stem.trim().to_lowercase());
+                if cmd.len() > 1 {
+                    sounds.push((cmd, path));
+                }
+            }
+        }
+    }
+    sounds.sort_by(|a, b| a.0.cmp(&b.0));
+    sounds
 }
 
 fn default_clips_dir() -> PathBuf {
@@ -289,8 +322,8 @@ struct KickTtsApp {
     hype_enabled: bool,
     hype_threshold: u32,
     banned_words_csv: String,
-    soundboard_paths: Vec<String>,
-    new_sound_path: String,
+    soundboard_dir: String,
+    soundboard_items: Vec<(String, PathBuf)>,
     active_poll: Option<PollState>,
     summary_text: String,
     stats: Arc<Mutex<StreamStats>>,
@@ -353,6 +386,7 @@ impl KickTtsApp {
             hype_enabled: saved.hype_enabled,
             hype_threshold: saved.hype_threshold.max(2) as usize,
             banned_words_csv: saved.banned_words.clone(),
+            soundboard_dir: saved.soundboard_dir.clone(),
         }));
         let stats = Arc::new(Mutex::new(StreamStats::default()));
 
@@ -451,8 +485,8 @@ impl KickTtsApp {
             hype_enabled: saved.hype_enabled,
             hype_threshold: saved.hype_threshold.clamp(2, 50),
             banned_words_csv: saved.banned_words,
-            soundboard_paths: saved.soundboard_paths,
-            new_sound_path: String::new(),
+            soundboard_items: scan_soundboard_dir(&saved.soundboard_dir),
+            soundboard_dir: saved.soundboard_dir,
             active_poll: None,
             summary_text: String::new(),
             stats,
@@ -493,7 +527,7 @@ impl KickTtsApp {
             hype_enabled: self.hype_enabled,
             hype_threshold: self.hype_threshold,
             banned_words: self.banned_words_csv.clone(),
-            soundboard_paths: self.soundboard_paths.clone(),
+            soundboard_dir: self.soundboard_dir.trim().to_string(),
             overlay_port: self.overlay_port,
         });
     }
@@ -511,6 +545,7 @@ impl KickTtsApp {
         s.hype_enabled = self.hype_enabled;
         s.hype_threshold = self.hype_threshold as usize;
         s.banned_words_csv = self.banned_words_csv.clone();
+        s.soundboard_dir = self.soundboard_dir.trim().to_string();
     }
 
     fn push_feed(&mut self, entry: FeedEntry) {
@@ -1682,44 +1717,60 @@ impl KickTtsApp {
         ui.add_space(10.0);
 
         card_frame().show(ui, |ui| {
-            section_title(ui, "SOUNDBOARD (.WAV)");
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_sound_path)
-                        .hint_text(r"C:\sesler\alkis.wav")
+            section_title(ui, "SOUNDBOARD KLASORU (!dosya)");
+            field_label_with_hint(ui, "Klasor Yolu", "mp3 / wav / ogg");
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.soundboard_dir)
+                        .hint_text(r"ornek: D:\Sesler\Soundboard")
                         .margin(Margin::symmetric(8, 6))
-                        .desired_width(ui.available_width() - 78.0),
-                );
-                if secondary_button(ui, "Ekle", 70.0).clicked() {
-                    let p = self.new_sound_path.trim().to_string();
-                    if !p.is_empty() && !self.soundboard_paths.contains(&p) {
-                        self.soundboard_paths.push(p);
-                        self.new_sound_path.clear();
-                        self.persist_session();
+                        .desired_width(f32::INFINITY),
+                )
+                .changed()
+            {
+                self.soundboard_items = scan_soundboard_dir(&self.soundboard_dir);
+                changed = true;
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let third_w = (ui.available_width() - 12.0) / 3.0;
+                if secondary_button(ui, "Sec...", third_w).clicked() {
+                    if let Some(chosen) = pick_folder_dialog(self.soundboard_dir.trim()) {
+                        self.soundboard_dir = chosen;
+                        self.soundboard_items = scan_soundboard_dir(&self.soundboard_dir);
+                        changed = true;
+                    }
+                }
+                if secondary_button(ui, "Yenile", third_w).clicked() {
+                    self.soundboard_items = scan_soundboard_dir(&self.soundboard_dir);
+                }
+                if secondary_button(ui, "Ac", third_w).clicked() {
+                    let target = self.soundboard_dir.trim();
+                    if !target.is_empty() {
+                        let _ = std::fs::create_dir_all(target);
+                        #[cfg(windows)]
+                        {
+                            let _ = std::process::Command::new("explorer").arg(target).spawn();
+                        }
                     }
                 }
             });
-            let mut remove_idx = None;
-            for (idx, sp) in self.soundboard_paths.iter().enumerate() {
-                ui.add_space(4.0);
-                let name = PathBuf::from(sp)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(sp)
-                    .to_string();
-                ui.horizontal(|ui| {
-                    if primary_button(ui, &name, 160.0).clicked() {
-                        let dev = self.selected_device_idx.map(|i| i.to_string());
-                        play_wav_async(PathBuf::from(sp), dev);
-                    }
-                    if danger_button(ui, "Sil", 54.0).clicked() {
-                        remove_idx = Some(idx);
+            ui.add_space(8.0);
+            if self.soundboard_items.is_empty() {
+                ui.label(
+                    RichText::new("Klasorde ses dosyasi yok. ornek: alkis.mp3 -> chatte !alkis")
+                        .size(11.5)
+                        .color(MUTED),
+                );
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for (cmd, path) in &self.soundboard_items {
+                        if primary_button(ui, cmd, 76.0).clicked() {
+                            let dev = self.selected_device_idx.map(|i| i.to_string());
+                            play_audio_async(path.clone(), dev);
+                        }
                     }
                 });
-            }
-            if let Some(i) = remove_idx {
-                self.soundboard_paths.remove(i);
-                self.persist_session();
             }
         });
 
@@ -2243,6 +2294,7 @@ async fn run_backend(
                     let mut hype = HypeDetector::new(10, 8, 20);
                     let mut greeter = FirstTimeGreeter::new(10);
                     let mut minigames = MiniGames::new();
+                    let mut last_sfx: Option<Instant> = None;
 
                     let emit = |msg: UiMsg| {
                         let _ = chat_ui.send(msg);
@@ -2283,6 +2335,8 @@ async fn run_backend(
                                     hype_on,
                                     hype_thresh,
                                     banned_csv,
+                                    sb_dir,
+                                    out_dev,
                                 ) = {
                                     let s = settings_ref.lock().unwrap();
                                     (
@@ -2294,6 +2348,8 @@ async fn run_backend(
                                         s.hype_enabled,
                                         s.hype_threshold,
                                         s.banned_words_csv.clone(),
+                                        s.soundboard_dir.clone(),
+                                        s.device.clone(),
                                     )
                                 };
 
@@ -2353,6 +2409,26 @@ async fn run_backend(
                                             user: msg.username.clone(),
                                             reason: format!("Chat: {}", msg.username),
                                         });
+                                    } else if lowered.starts_with('!') && !sb_dir.is_empty() {
+                                        let cooldown_ok = last_sfx
+                                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
+                                        if cooldown_ok {
+                                            if let Some((_, sfx_path)) =
+                                                scan_soundboard_dir(&sb_dir)
+                                                    .into_iter()
+                                                    .find(|(cmd, _)| cmd == &lowered)
+                                            {
+                                                last_sfx = Some(Instant::now());
+                                                play_audio_async(sfx_path, out_dev);
+                                                emit(UiMsg::Feed(FeedEntry {
+                                                    kind: FeedKind::System,
+                                                    user: msg.username.clone(),
+                                                    text: format!("Ses efekti: {lowered}"),
+                                                    tag: "ses",
+                                                }));
+                                                continue;
+                                            }
+                                        }
                                     }
                                 }
 
