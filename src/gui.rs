@@ -16,7 +16,7 @@ use crate::app_audio::{
 };
 use crate::audio::{AudioPlayer, list_output_devices, play_audio_async};
 use crate::clip_recorder::{
-    ClipRecorderConfig, ClipRecorderEngine, HOTKEY_OPTIONS, hotkey_label,
+    ClipRecorderConfig, ClipRecorderEngine, HOTKEY_OPTIONS, hotkey_label, is_key_down,
 };
 use crate::config::AppConfig;
 use crate::ema::{EmaEngine, ensure_models_downloaded};
@@ -25,7 +25,7 @@ use crate::features::{
 };
 use crate::filter::MessageFilter;
 use crate::kick::{KickEvent, fetch_chatroom_id, fetch_is_live, listen_forever};
-use crate::overlay::{OverlayEvent, run_overlay_server};
+use crate::overlay::{OverlayEvent, OverlayPoll, run_overlay_server};
 use crate::shorts_export::{export_vertical_short, write_clip_sidecar};
 
 // Palette — refined dark studio look with Kick green accents
@@ -83,6 +83,7 @@ enum UiMsg {
     ExportStatus(String, bool),
     StreamLive(bool),
     FolderPicked { is_soundboard: bool, path: String },
+    ToggleMute,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +169,8 @@ struct LiveSettings {
     soundboard_device: Option<usize>,
     soundboard_chat_enabled: bool,
     soundboard_perms: RolePermissions,
+    mute_hotkey_vk: u16,
+    skip_hotkey_vk: u16,
 }
 
 enum BackendCmd {
@@ -238,6 +241,8 @@ struct SavedSession {
     soundboard_chat_enabled: bool,
     soundboard_perms: RolePermissions,
     overlay_port: u16,
+    mute_hotkey_vk: u16,
+    skip_hotkey_vk: u16,
 }
 
 impl Default for SavedSession {
@@ -293,6 +298,8 @@ impl Default for SavedSession {
             soundboard_chat_enabled: true,
             soundboard_perms: RolePermissions::default(),
             overlay_port: 8790,
+            mute_hotkey_vk: 0x78, // F9
+            skip_hotkey_vk: 0x79, // F10
         }
     }
 }
@@ -508,6 +515,8 @@ struct KickTtsApp {
 
     // Growth features state
     overlay_port: u16,
+    mute_hotkey_vk: u16,
+    skip_hotkey_vk: u16,
     overlay_running: bool,
     overlay_status: String,
     vip_speed_mult: f32,
@@ -607,6 +616,8 @@ impl KickTtsApp {
             soundboard_device: saved.soundboard_device,
             soundboard_chat_enabled: saved.soundboard_chat_enabled,
             soundboard_perms: saved.soundboard_perms,
+            mute_hotkey_vk: saved.mute_hotkey_vk,
+            skip_hotkey_vk: saved.skip_hotkey_vk,
         }));
         let stats = Arc::new(Mutex::new(StreamStats::default()));
         let sfx_cancel = Arc::new(AtomicBool::new(false));
@@ -721,6 +732,8 @@ impl KickTtsApp {
             last_chat_clip: None,
             pending_clips: Vec::new(),
             overlay_port: saved.overlay_port,
+            mute_hotkey_vk: saved.mute_hotkey_vk,
+            skip_hotkey_vk: saved.skip_hotkey_vk,
             overlay_running: false,
             overlay_status: "Kapali".to_string(),
             vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
@@ -804,6 +817,8 @@ impl KickTtsApp {
             soundboard_chat_enabled: self.soundboard_chat_enabled,
             soundboard_perms: self.soundboard_perms,
             overlay_port: self.overlay_port,
+            mute_hotkey_vk: self.mute_hotkey_vk,
+            skip_hotkey_vk: self.skip_hotkey_vk,
         }
     }
 
@@ -865,6 +880,8 @@ impl KickTtsApp {
         self.soundboard_chat_enabled = s.soundboard_chat_enabled;
         self.soundboard_perms = s.soundboard_perms;
         self.overlay_port = s.overlay_port;
+        self.mute_hotkey_vk = s.mute_hotkey_vk;
+        self.skip_hotkey_vk = s.skip_hotkey_vk;
 
         self.clip_engine.update_config(self.clip_cfg.clone());
         self.sync_settings();
@@ -902,6 +919,8 @@ impl KickTtsApp {
         s.soundboard_device = self.soundboard_device;
         s.soundboard_chat_enabled = self.soundboard_chat_enabled;
         s.soundboard_perms = self.soundboard_perms;
+        s.mute_hotkey_vk = self.mute_hotkey_vk;
+        s.skip_hotkey_vk = self.skip_hotkey_vk;
     }
 
     fn push_feed(&mut self, entry: FeedEntry) {
@@ -1029,6 +1048,24 @@ impl KickTtsApp {
                         self.clip_engine.load_recent_clips_from_disk(10);
                     }
                     self.persist_session();
+                }
+                UiMsg::ToggleMute => {
+                    self.muted = !self.muted;
+                    self.sync_settings();
+                    self.persist_session();
+                    if self.muted {
+                        let _ = self.cmd_tx.send(BackendCmd::Skip);
+                    }
+                    self.push_feed(FeedEntry {
+                        kind: FeedKind::System,
+                        user: "Kisayol".to_string(),
+                        text: if self.muted {
+                            "TTS susturuldu.".to_string()
+                        } else {
+                            "TTS sesi acildi.".to_string()
+                        },
+                        tag: "tus",
+                    });
                 }
                 UiMsg::ExportStatus(status, is_err) => {
                     self.clip_status = status;
@@ -2297,6 +2334,58 @@ impl KickTtsApp {
         ui.add_space(10.0);
 
         card_frame().show(ui, |ui| {
+            section_title(ui, "GLOBAL KISAYOLLAR");
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("TTS Sustur / Ac").size(12.0).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("mute_hotkey_combo")
+                        .width(96.0)
+                        .selected_text(hotkey_label(self.mute_hotkey_vk))
+                        .show_ui(ui, |ui| {
+                            for &(label, vk) in HOTKEY_OPTIONS {
+                                if ui
+                                    .selectable_value(&mut self.mute_hotkey_vk, vk, label)
+                                    .clicked()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Mesaji Atla (!skip)").size(12.0).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("skip_hotkey_combo")
+                        .width(96.0)
+                        .selected_text(hotkey_label(self.skip_hotkey_vk))
+                        .show_ui(ui, |ui| {
+                            for &(label, vk) in HOTKEY_OPTIONS {
+                                if ui
+                                    .selectable_value(&mut self.skip_hotkey_vk, vk, label)
+                                    .clicked()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "Anlik klip tusu: {} (Klip Alici sekmesinden degistirilir)",
+                    hotkey_label(self.clip_cfg.hotkey_vk)
+                ))
+                .size(11.0)
+                .color(MUTED),
+            );
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
             section_title(ui, "OBS CANLI OVERLAY");
             ui.label(
                 RichText::new(format!("Tarayici Kaynagi: http://127.0.0.1:{}", self.overlay_port))
@@ -2911,6 +3000,41 @@ async fn run_backend(
     let (overlay_tx, _) = broadcast::channel::<OverlayEvent>(64);
     let cancel_flag = Arc::new(AtomicBool::new(false));
 
+    // Global hotkey listener for TTS Mute/Unmute and Skip
+    let hk_settings = Arc::clone(&live_settings);
+    let hk_cancel = Arc::clone(&cancel_flag);
+    let hk_overlay = overlay_tx.clone();
+    let hk_ui = ui_tx.clone();
+    let hk_ctx = ctx.clone();
+    std::thread::Builder::new()
+        .name("global-hotkeys".to_string())
+        .spawn(move || {
+            let mut prev_mute = false;
+            let mut prev_skip = false;
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+                let (mute_vk, skip_vk) = {
+                    let s = hk_settings.lock().unwrap();
+                    (s.mute_hotkey_vk, s.skip_hotkey_vk)
+                };
+                let mute_now = is_key_down(mute_vk);
+                let skip_now = is_key_down(skip_vk);
+                if mute_now && !prev_mute {
+                    let _ = hk_ui.send(UiMsg::ToggleMute);
+                    hk_ctx.request_repaint();
+                }
+                if skip_now && !prev_skip {
+                    hk_cancel.store(true, Ordering::Relaxed);
+                    let _ = hk_ui.send(UiMsg::Idle);
+                    let _ = hk_overlay.send(OverlayEvent::new("idle", ""));
+                    hk_ctx.request_repaint();
+                }
+                prev_mute = mute_now;
+                prev_skip = skip_now;
+            }
+        })
+        .ok();
+
     let model_dir = cfg.model_dir.clone();
     let fp16 = cfg.fp16;
     let worker_settings = Arc::clone(&live_settings);
@@ -3352,7 +3476,16 @@ async fn run_backend(
                                         } else {
                                             None
                                         };
-                                        emit(UiMsg::PollUpdated(poll_snap));
+                                        emit(UiMsg::PollUpdated(poll_snap.clone()));
+                                        let _ = overlay_ref.send(OverlayEvent::poll_state(
+                                            poll_snap.as_ref().map(|p| OverlayPoll {
+                                                question: p.question.clone(),
+                                                options: p.options.clone(),
+                                                votes: p.votes.clone(),
+                                                active: p.active,
+                                                remaining_secs: p.duration_secs,
+                                            }),
+                                        ));
                                         let _ = overlay_ref
                                             .send(OverlayEvent::new("poll", announce.clone()));
                                         let _ = tts_ref.try_send(TtsJob {
@@ -3377,6 +3510,15 @@ async fn run_backend(
                                                 let closed = mg_ref.lock().unwrap().close_poll();
                                                 if let Some(text) = closed {
                                                     let snap = mg_ref.lock().unwrap().poll.clone();
+                                                    let _ = o_ref.send(OverlayEvent::poll_state(
+                                                        snap.as_ref().map(|p| OverlayPoll {
+                                                            question: p.question.clone(),
+                                                            options: p.options.clone(),
+                                                            votes: p.votes.clone(),
+                                                            active: p.active,
+                                                            remaining_secs: Some(0),
+                                                        }),
+                                                    ));
                                                     let _ = p_ui.send(UiMsg::PollUpdated(snap));
                                                     let _ = p_ui.send(UiMsg::Feed(FeedEntry {
                                                         kind: FeedKind::System,
@@ -3401,6 +3543,15 @@ async fn run_backend(
                                     }
                                     if msg.content.trim().to_lowercase().starts_with("!oy") {
                                         let snap = minigames.lock().unwrap().poll.clone();
+                                        let _ = overlay_ref.send(OverlayEvent::poll_state(
+                                            snap.as_ref().map(|p| OverlayPoll {
+                                                question: p.question.clone(),
+                                                options: p.options.clone(),
+                                                votes: p.votes.clone(),
+                                                active: p.active,
+                                                remaining_secs: None,
+                                            }),
+                                        ));
                                         emit(UiMsg::PollUpdated(snap));
                                     }
                                 }
