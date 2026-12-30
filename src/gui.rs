@@ -82,30 +82,61 @@ enum UiMsg {
     FolderPicked { is_soundboard: bool, path: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-enum MinRole {
-    #[default]
-    Everyone,
-    Subscriber,
-    Moderator,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct RolePermissions {
+    broadcaster: bool,
+    moderator: bool,
+    vip: bool,
+    subscriber: bool,
+    everyone: bool,
 }
 
-impl MinRole {
-    fn label(self) -> &'static str {
-        match self {
-            MinRole::Everyone => "Herkes",
-            MinRole::Subscriber => "Abone / VIP+",
-            MinRole::Moderator => "Mod / Yayinci",
+impl Default for RolePermissions {
+    fn default() -> Self {
+        Self {
+            broadcaster: true,
+            moderator: true,
+            vip: true,
+            subscriber: true,
+            everyone: true,
         }
     }
+}
 
-    fn allows(self, is_privileged: bool, is_subscriber: bool) -> bool {
-        match self {
-            MinRole::Everyone => true,
-            MinRole::Subscriber => is_privileged || is_subscriber,
-            MinRole::Moderator => is_privileged,
+impl RolePermissions {
+    fn allows(&self, msg: &crate::kick::ChatMessage) -> bool {
+        if msg.is_broadcaster && self.broadcaster {
+            return true;
         }
+        if msg.is_moderator && self.moderator {
+            return true;
+        }
+        if msg.is_vip && self.vip {
+            return true;
+        }
+        if msg.is_subscriber && self.subscriber {
+            return true;
+        }
+        if !msg.is_broadcaster && !msg.is_moderator && !msg.is_vip && !msg.is_subscriber {
+            return self.everyone;
+        }
+        false
     }
+}
+
+fn role_checkboxes(ui: &mut egui::Ui, label: &str, perms: &mut RolePermissions) -> bool {
+    let mut changed = false;
+    field_label(ui, label);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        changed |= ui.checkbox(&mut perms.broadcaster, "Yayinci").changed();
+        changed |= ui.checkbox(&mut perms.moderator, "Mod").changed();
+        changed |= ui.checkbox(&mut perms.vip, "VIP/OG").changed();
+        changed |= ui.checkbox(&mut perms.subscriber, "Abone").changed();
+        changed |= ui.checkbox(&mut perms.everyone, "Herkes").changed();
+    });
+    changed
 }
 
 struct LiveSettings {
@@ -115,7 +146,7 @@ struct LiveSettings {
     read_username: bool,
     muted: bool,
     vip_speed_mult: f32,
-    tts_min_role: MinRole,
+    tts_perms: RolePermissions,
     greeter_enabled: bool,
     minigames_enabled: bool,
     hype_enabled: bool,
@@ -127,7 +158,7 @@ struct LiveSettings {
     soundboard_delay_secs: f32,
     soundboard_device: Option<usize>,
     soundboard_chat_enabled: bool,
-    soundboard_min_role: MinRole,
+    soundboard_perms: RolePermissions,
 }
 
 enum BackendCmd {
@@ -155,7 +186,7 @@ struct SavedSession {
     read_username: bool,
     muted: bool,
     vip_speed_mult: f32,
-    tts_min_role: MinRole,
+    tts_perms: RolePermissions,
     // Clip settings
     clip_output_dir: String,
     clip_delay_secs: f32,
@@ -186,7 +217,7 @@ struct SavedSession {
     soundboard_delay_secs: f32,
     soundboard_device: Option<usize>,
     soundboard_chat_enabled: bool,
-    soundboard_min_role: MinRole,
+    soundboard_perms: RolePermissions,
     overlay_port: u16,
 }
 
@@ -202,7 +233,7 @@ impl Default for SavedSession {
             read_username: true,
             muted: false,
             vip_speed_mult: 1.15,
-            tts_min_role: MinRole::Everyone,
+            tts_perms: RolePermissions::default(),
             clip_output_dir: String::new(),
             clip_delay_secs: 0.0,
             clip_hotkey_vk: def_clip.hotkey_vk,
@@ -231,7 +262,7 @@ impl Default for SavedSession {
             soundboard_delay_secs: 0.0,
             soundboard_device: None,
             soundboard_chat_enabled: true,
-            soundboard_min_role: MinRole::Everyone,
+            soundboard_perms: RolePermissions::default(),
             overlay_port: 8790,
         }
     }
@@ -367,7 +398,7 @@ struct KickTtsApp {
     delay_seconds: f32,
     read_username: bool,
     muted: bool,
-    tts_min_role: MinRole,
+    tts_perms: RolePermissions,
 
     test_text: String,
     now_speaking: Option<String>,
@@ -402,7 +433,7 @@ struct KickTtsApp {
     soundboard_delay_secs: f32,
     soundboard_device: Option<usize>,
     soundboard_chat_enabled: bool,
-    soundboard_min_role: MinRole,
+    soundboard_perms: RolePermissions,
     soundboard_items: Vec<(String, PathBuf)>,
     sfx_cancel: Arc<AtomicBool>,
     active_poll: Option<PollState>,
@@ -463,7 +494,7 @@ impl KickTtsApp {
             read_username: saved.read_username,
             muted: saved.muted,
             vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
-            tts_min_role: saved.tts_min_role,
+            tts_perms: saved.tts_perms,
             greeter_enabled: saved.greeter_enabled,
             minigames_enabled: saved.minigames_enabled,
             hype_enabled: saved.hype_enabled,
@@ -475,7 +506,7 @@ impl KickTtsApp {
             soundboard_delay_secs: saved.soundboard_delay_secs.clamp(0.0, 10.0),
             soundboard_device: saved.soundboard_device,
             soundboard_chat_enabled: saved.soundboard_chat_enabled,
-            soundboard_min_role: saved.soundboard_min_role,
+            soundboard_perms: saved.soundboard_perms,
         }));
         let stats = Arc::new(Mutex::new(StreamStats::default()));
         let sfx_cancel = Arc::new(AtomicBool::new(false));
@@ -558,7 +589,7 @@ impl KickTtsApp {
             delay_seconds: init_delay,
             read_username: saved.read_username,
             muted: saved.muted,
-            tts_min_role: saved.tts_min_role,
+            tts_perms: saved.tts_perms,
             test_text: "Merhaba yayin! EMA Lightning Rust masaustu arayuzunden calisiyor."
                 .to_string(),
             now_speaking: None,
@@ -591,7 +622,7 @@ impl KickTtsApp {
             soundboard_delay_secs: saved.soundboard_delay_secs.clamp(0.0, 10.0),
             soundboard_device,
             soundboard_chat_enabled: saved.soundboard_chat_enabled,
-            soundboard_min_role: saved.soundboard_min_role,
+            soundboard_perms: saved.soundboard_perms,
             sfx_cancel,
             active_poll: None,
             summary_text: String::new(),
@@ -613,7 +644,7 @@ impl KickTtsApp {
             read_username: self.read_username,
             muted: self.muted,
             vip_speed_mult: self.vip_speed_mult,
-            tts_min_role: self.tts_min_role,
+            tts_perms: self.tts_perms,
             clip_output_dir: self.clip_output_text.trim().to_string(),
             clip_delay_secs: self.clip_delay_secs,
             clip_hotkey_vk: self.clip_cfg.hotkey_vk,
@@ -642,7 +673,7 @@ impl KickTtsApp {
             soundboard_delay_secs: self.soundboard_delay_secs,
             soundboard_device: self.soundboard_device,
             soundboard_chat_enabled: self.soundboard_chat_enabled,
-            soundboard_min_role: self.soundboard_min_role,
+            soundboard_perms: self.soundboard_perms,
             overlay_port: self.overlay_port,
         });
     }
@@ -655,7 +686,7 @@ impl KickTtsApp {
         s.read_username = self.read_username;
         s.muted = self.muted;
         s.vip_speed_mult = self.vip_speed_mult;
-        s.tts_min_role = self.tts_min_role;
+        s.tts_perms = self.tts_perms;
         s.greeter_enabled = self.greeter_enabled;
         s.minigames_enabled = self.minigames_enabled;
         s.hype_enabled = self.hype_enabled;
@@ -667,7 +698,7 @@ impl KickTtsApp {
         s.soundboard_delay_secs = self.soundboard_delay_secs;
         s.soundboard_device = self.soundboard_device;
         s.soundboard_chat_enabled = self.soundboard_chat_enabled;
-        s.soundboard_min_role = self.soundboard_min_role;
+        s.soundboard_perms = self.soundboard_perms;
     }
 
     fn push_feed(&mut self, entry: FeedEntry) {
@@ -1137,25 +1168,9 @@ impl KickTtsApp {
             }
 
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Kimler Okuyabilsin").size(12.0).color(MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::ComboBox::from_id_salt("tts_min_role_combo")
-                        .width(126.0)
-                        .selected_text(self.tts_min_role.label())
-                        .show_ui(ui, |ui| {
-                            for role in [MinRole::Everyone, MinRole::Subscriber, MinRole::Moderator]
-                            {
-                                if ui
-                                    .selectable_value(&mut self.tts_min_role, role, role.label())
-                                    .clicked()
-                                {
-                                    settings_changed = true;
-                                }
-                            }
-                        });
-                });
-            });
+            if role_checkboxes(ui, "Kimler Okuyabilsin (TTS)", &mut self.tts_perms) {
+                settings_changed = true;
+            }
 
             ui.add_space(8.0);
             if ui
@@ -2002,29 +2017,13 @@ impl KickTtsApp {
                 changed = true;
             }
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Kimler Kullanabilsin").size(12.0).color(MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::ComboBox::from_id_salt("sb_min_role_combo")
-                        .width(126.0)
-                        .selected_text(self.soundboard_min_role.label())
-                        .show_ui(ui, |ui| {
-                            for role in [MinRole::Everyone, MinRole::Subscriber, MinRole::Moderator]
-                            {
-                                if ui
-                                    .selectable_value(
-                                        &mut self.soundboard_min_role,
-                                        role,
-                                        role.label(),
-                                    )
-                                    .clicked()
-                                {
-                                    changed = true;
-                                }
-                            }
-                        });
-                });
-            });
+            if role_checkboxes(
+                ui,
+                "Kimler Kullanabilsin (Soundboard)",
+                &mut self.soundboard_perms,
+            ) {
+                changed = true;
+            }
             ui.add_space(6.0);
             field_label(ui, "Soundboard Cikis Cihazi");
             let sb_dev_label = self
@@ -2658,7 +2657,7 @@ async fn run_backend(
                                     current_read_user,
                                     delay,
                                     vip_mult,
-                                    tts_role,
+                                    tts_perms,
                                     greeter_on,
                                     games_on,
                                     hype_on,
@@ -2670,7 +2669,7 @@ async fn run_backend(
                                     sb_delay,
                                     sb_dev,
                                     sb_chat_on,
-                                    sb_role,
+                                    sb_perms,
                                     out_dev,
                                 ) = {
                                     let s = settings_ref.lock().unwrap();
@@ -2678,7 +2677,7 @@ async fn run_backend(
                                         s.read_username,
                                         s.delay_seconds,
                                         s.vip_speed_mult,
-                                        s.tts_min_role,
+                                        s.tts_perms,
                                         s.greeter_enabled,
                                         s.minigames_enabled,
                                         s.hype_enabled,
@@ -2690,7 +2689,7 @@ async fn run_backend(
                                         s.soundboard_delay_secs,
                                         s.soundboard_device,
                                         s.soundboard_chat_enabled,
-                                        s.soundboard_min_role,
+                                        s.soundboard_perms,
                                         s.device.clone(),
                                     )
                                 };
@@ -2752,7 +2751,7 @@ async fn run_backend(
                                             reason: format!("Chat: {}", msg.username),
                                         });
                                     } else if sb_chat_on && lowered.starts_with('!') && !sb_dir.is_empty() {
-                                        if !sb_role.allows(msg.is_privileged, msg.is_subscriber) {
+                                        if !sb_perms.allows(&msg) {
                                             emit(UiMsg::Feed(FeedEntry {
                                                 kind: FeedKind::Filtered,
                                                 user: msg.username.clone(),
@@ -2846,7 +2845,7 @@ async fn run_backend(
                                     }
                                 }
 
-                                if !tts_role.allows(msg.is_privileged, msg.is_subscriber) {
+                                if !tts_perms.allows(&msg) {
                                     emit(UiMsg::Feed(FeedEntry {
                                         kind: FeedKind::Filtered,
                                         user: msg.username,

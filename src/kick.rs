@@ -25,6 +25,9 @@ pub struct ChatMessage {
     pub content: String,
     pub is_privileged: bool,
     pub is_subscriber: bool,
+    pub is_broadcaster: bool,
+    pub is_moderator: bool,
+    pub is_vip: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,29 +185,33 @@ pub fn parse_pusher_frame(raw: &str) -> Result<(String, Option<KickEvent>)> {
         return Ok((event, None));
     }
 
-    let (is_privileged, is_subscriber) = sender
+    let (is_broadcaster, is_moderator, is_vip, is_subscriber) = sender
         .get("identity")
         .and_then(|id| id.get("badges"))
         .and_then(Value::as_array)
         .map(|badges| {
-            let mut priv_b = false;
-            let mut sub_b = false;
+            let mut br = false;
+            let mut md = false;
+            let mut vp = false;
+            let mut sb = false;
             for b in badges {
                 let t = b
                     .get("type")
                     .and_then(Value::as_str)
                     .map(|s| s.to_lowercase());
                 match t.as_deref() {
-                    Some("broadcaster") | Some("moderator") => priv_b = true,
-                    Some("subscriber") | Some("founder") | Some("vip") | Some("og") => {
-                        sub_b = true
-                    }
+                    Some("broadcaster") => br = true,
+                    Some("moderator") => md = true,
+                    Some("vip") | Some("og") => vp = true,
+                    Some("subscriber") | Some("founder") => sb = true,
                     _ => {}
                 }
             }
-            (priv_b, sub_b)
+            (br, md, vp, sb)
         })
-        .unwrap_or((false, false));
+        .unwrap_or((false, false, false, false));
+
+    let is_privileged = is_broadcaster || is_moderator;
 
     Ok((
         event,
@@ -214,6 +221,9 @@ pub fn parse_pusher_frame(raw: &str) -> Result<(String, Option<KickEvent>)> {
             content,
             is_privileged,
             is_subscriber,
+            is_broadcaster,
+            is_moderator,
+            is_vip,
         })),
     ))
 }
@@ -418,6 +428,9 @@ mod tests {
                 content: "selam chat".to_string(),
                 is_privileged: true,
                 is_subscriber: false,
+                is_broadcaster: false,
+                is_moderator: true,
+                is_vip: false,
             }))
         );
     }
@@ -437,6 +450,9 @@ mod tests {
                 content: "test".to_string(),
                 is_privileged: false,
                 is_subscriber: false,
+                is_broadcaster: false,
+                is_moderator: false,
+                is_vip: false,
             }))
         );
 
