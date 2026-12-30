@@ -2620,8 +2620,9 @@ async fn run_backend(
                     );
                     let mut hype = HypeDetector::new(10, 8, 20);
                     let mut greeter = FirstTimeGreeter::new(10);
-                    let mut minigames = MiniGames::new();
+                    let minigames = Arc::new(Mutex::new(MiniGames::new()));
                     let mut last_sfx: Option<Instant> = None;
+                    let mut poll_epoch: u64 = 0;
 
                     let emit = |msg: UiMsg| {
                         let _ = chat_ui.send(msg);
@@ -2809,12 +2810,24 @@ async fn run_backend(
                                 }
 
                                 if games_on {
-                                    if let Some(announce) = minigames.handle_command(
+                                    let maybe_announce = minigames.lock().unwrap().handle_command(
                                         &msg.username,
                                         &msg.content,
                                         msg.is_privileged,
-                                    ) {
-                                        emit(UiMsg::PollUpdated(minigames.poll.clone()));
+                                    );
+                                    if let Some(announce) = maybe_announce {
+                                        let poll_snap = minigames.lock().unwrap().poll.clone();
+                                        let auto_close_secs = if msg
+                                            .content
+                                            .trim()
+                                            .to_lowercase()
+                                            .starts_with("!anket ")
+                                        {
+                                            poll_snap.as_ref().and_then(|p| p.duration_secs)
+                                        } else {
+                                            None
+                                        };
+                                        emit(UiMsg::PollUpdated(poll_snap));
                                         let _ = overlay_ref
                                             .send(OverlayEvent::new("poll", announce.clone()));
                                         let _ = tts_ref.try_send(TtsJob {
@@ -2827,10 +2840,43 @@ async fn run_backend(
                                             text: announce,
                                             tag: "komut",
                                         }));
+                                        if let Some(secs) = auto_close_secs {
+                                            poll_epoch += 1;
+                                            let mg_ref = Arc::clone(&minigames);
+                                            let o_ref = overlay_ref.clone();
+                                            let t_ref = tts_ref.clone();
+                                            let p_ui = chat_ui.clone();
+                                            let p_ctx = chat_ctx.clone();
+                                            tokio::spawn(async move {
+                                                tokio::time::sleep(Duration::from_secs(secs)).await;
+                                                let closed = mg_ref.lock().unwrap().close_poll();
+                                                if let Some(text) = closed {
+                                                    let snap = mg_ref.lock().unwrap().poll.clone();
+                                                    let _ = p_ui.send(UiMsg::PollUpdated(snap));
+                                                    let _ = p_ui.send(UiMsg::Feed(FeedEntry {
+                                                        kind: FeedKind::System,
+                                                        user: "Anket".to_string(),
+                                                        text: text.clone(),
+                                                        tag: "anket",
+                                                    }));
+                                                    let _ = o_ref.send(OverlayEvent::new(
+                                                        "poll",
+                                                        text.clone(),
+                                                    ));
+                                                    let _ = t_ref.try_send(TtsJob {
+                                                        text,
+                                                        speed_mult: 1.0,
+                                                    });
+                                                    p_ctx.request_repaint();
+                                                }
+                                            });
+                                        }
+                                        let _ = poll_epoch;
                                         continue;
                                     }
                                     if msg.content.trim().to_lowercase().starts_with("!oy") {
-                                        emit(UiMsg::PollUpdated(minigames.poll.clone()));
+                                        let snap = minigames.lock().unwrap().poll.clone();
+                                        emit(UiMsg::PollUpdated(snap));
                                     }
                                 }
 

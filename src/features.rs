@@ -16,6 +16,7 @@ pub struct PollState {
     pub votes: Vec<u32>,
     pub voters: HashSet<String>,
     pub active: bool,
+    pub duration_secs: Option<u64>,
 }
 
 impl PollState {
@@ -214,30 +215,34 @@ impl MiniGames {
                     .collect();
                 if parts.len() >= 3 {
                     let question = parts[0].clone();
-                    let options = parts[1..].to_vec();
-                    let votes = vec![0u32; options.len()];
-                    self.poll = Some(PollState {
-                        question: question.clone(),
-                        options,
-                        votes,
-                        voters: HashSet::new(),
-                        active: true,
-                    });
-                    return Some(format!("Yeni anket başladı: {question}. Oy vermek için ünlem oy yazın."));
+                    let (duration_secs, opt_start) = match parts[1].parse::<u64>() {
+                        Ok(secs) if parts.len() >= 4 => (Some(secs.clamp(5, 3600)), 2),
+                        _ => (None, 1),
+                    };
+                    let options = parts[opt_start..].to_vec();
+                    if options.len() >= 2 {
+                        let votes = vec![0u32; options.len()];
+                        self.poll = Some(PollState {
+                            question: question.clone(),
+                            options,
+                            votes,
+                            voters: HashSet::new(),
+                            active: true,
+                            duration_secs,
+                        });
+                        if let Some(secs) = duration_secs {
+                            return Some(format!(
+                                "Yeni anket başladı: {question}. Süre {secs} saniye. Oy vermek için ünlem oy yazın."
+                            ));
+                        }
+                        return Some(format!(
+                            "Yeni anket başladı: {question}. Oy vermek için ünlem oy yazın."
+                        ));
+                    }
                 }
             }
             if lowered == "!anketkapat" {
-                if let Some(ref mut poll) = self.poll {
-                    poll.active = false;
-                    let best = poll
-                        .options
-                        .iter()
-                        .zip(poll.votes.iter())
-                        .max_by_key(|(_, v)| *v)
-                        .map(|(o, v)| format!("{o} ({v} oy)"))
-                        .unwrap_or_else(|| "oy yok".to_string());
-                    return Some(format!("Anket kapandı! Kazanan: {best}"));
-                }
+                return self.close_poll();
             }
         }
 
@@ -267,6 +272,24 @@ impl MiniGames {
             }
         }
 
+        None
+    }
+
+    pub fn close_poll(&mut self) -> Option<String> {
+        if let Some(ref mut poll) = self.poll {
+            if !poll.active {
+                return None;
+            }
+            poll.active = false;
+            let best = poll
+                .options
+                .iter()
+                .zip(poll.votes.iter())
+                .max_by_key(|(_, v)| *v)
+                .map(|(o, v)| format!("{o} ({v} oy)"))
+                .unwrap_or_else(|| "oy yok".to_string());
+            return Some(format!("Anket kapandı! Kazanan: {best}"));
+        }
         None
     }
 }
@@ -414,9 +437,12 @@ mod tests {
         let mut mg = MiniGames::new();
         assert!(mg.handle_command("Ali", "!zar", false).unwrap().contains("zar attı"));
         assert!(
-            mg.handle_command("Mod", "!anket Oyun? ,, CS2 ,, Valo", true)
-                .is_some()
+            mg.handle_command("Mod", "!anket Oyun? ,, 30 ,, CS2 ,, Valo", true)
+                .unwrap()
+                .contains("30 saniye")
         );
+        assert_eq!(mg.poll.as_ref().unwrap().duration_secs, Some(30));
+        assert_eq!(mg.poll.as_ref().unwrap().options, vec!["CS2", "Valo"]);
         mg.handle_command("Ali", "!oy cs2", false);
         mg.handle_command("Ali", "!oy 2", false); // duplicate voter ignored
         mg.handle_command("Veli", "!oy 2", false);
