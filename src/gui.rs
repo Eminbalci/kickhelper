@@ -149,6 +149,7 @@ struct LiveSettings {
     tts_perms: RolePermissions,
     greeter_enabled: bool,
     minigames_enabled: bool,
+    poll_separator: String,
     hype_enabled: bool,
     hype_threshold: usize,
     banned_words_csv: String,
@@ -208,6 +209,7 @@ struct SavedSession {
     // Growth settings
     greeter_enabled: bool,
     minigames_enabled: bool,
+    poll_separator: String,
     hype_enabled: bool,
     hype_threshold: u32,
     banned_words: String,
@@ -253,6 +255,7 @@ impl Default for SavedSession {
             auto_buffer_on_live: true,
             greeter_enabled: true,
             minigames_enabled: true,
+            poll_separator: ",,".to_string(),
             hype_enabled: true,
             hype_threshold: 8,
             banned_words: String::new(),
@@ -424,6 +427,7 @@ struct KickTtsApp {
     vip_speed_mult: f32,
     greeter_enabled: bool,
     minigames_enabled: bool,
+    poll_separator: String,
     hype_enabled: bool,
     hype_threshold: u32,
     banned_words_csv: String,
@@ -497,6 +501,7 @@ impl KickTtsApp {
             tts_perms: saved.tts_perms,
             greeter_enabled: saved.greeter_enabled,
             minigames_enabled: saved.minigames_enabled,
+            poll_separator: saved.poll_separator.clone(),
             hype_enabled: saved.hype_enabled,
             hype_threshold: saved.hype_threshold.max(2) as usize,
             banned_words_csv: saved.banned_words.clone(),
@@ -612,6 +617,7 @@ impl KickTtsApp {
             vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
             greeter_enabled: saved.greeter_enabled,
             minigames_enabled: saved.minigames_enabled,
+            poll_separator: saved.poll_separator.clone(),
             hype_enabled: saved.hype_enabled,
             hype_threshold: saved.hype_threshold.clamp(2, 50),
             banned_words_csv: saved.banned_words,
@@ -664,6 +670,7 @@ impl KickTtsApp {
             auto_buffer_on_live: self.auto_buffer_on_live,
             greeter_enabled: self.greeter_enabled,
             minigames_enabled: self.minigames_enabled,
+            poll_separator: self.poll_separator.trim().to_string(),
             hype_enabled: self.hype_enabled,
             hype_threshold: self.hype_threshold,
             banned_words: self.banned_words_csv.clone(),
@@ -689,6 +696,7 @@ impl KickTtsApp {
         s.tts_perms = self.tts_perms;
         s.greeter_enabled = self.greeter_enabled;
         s.minigames_enabled = self.minigames_enabled;
+        s.poll_separator = self.poll_separator.trim().to_string();
         s.hype_enabled = self.hype_enabled;
         s.hype_threshold = self.hype_threshold as usize;
         s.banned_words_csv = self.banned_words_csv.clone();
@@ -1915,6 +1923,23 @@ impl KickTtsApp {
             {
                 changed = true;
             }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Anket Ayirici").size(12.0).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.poll_separator)
+                                .hint_text(",,")
+                                .desired_width(64.0)
+                                .margin(Margin::symmetric(8, 4)),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+            });
             ui.add_space(6.0);
             if labeled_slider(
                 ui,
@@ -2661,6 +2686,7 @@ async fn run_backend(
                                     tts_perms,
                                     greeter_on,
                                     games_on,
+                                    poll_sep,
                                     hype_on,
                                     hype_thresh,
                                     banned_csv,
@@ -2681,6 +2707,7 @@ async fn run_backend(
                                         s.tts_perms,
                                         s.greeter_enabled,
                                         s.minigames_enabled,
+                                        s.poll_separator.clone(),
                                         s.hype_enabled,
                                         s.hype_threshold,
                                         s.banned_words_csv.clone(),
@@ -2814,6 +2841,7 @@ async fn run_backend(
                                         &msg.username,
                                         &msg.content,
                                         msg.is_privileged,
+                                        &poll_sep,
                                     );
                                     if let Some(announce) = maybe_announce {
                                         let poll_snap = minigames.lock().unwrap().poll.clone();

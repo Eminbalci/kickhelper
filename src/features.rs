@@ -166,6 +166,7 @@ impl MiniGames {
         username: &str,
         content: &str,
         is_privileged: bool,
+        separator: &str,
     ) -> Option<String> {
         let trimmed = content.trim();
         let lowered = trimmed.to_lowercase();
@@ -207,7 +208,14 @@ impl MiniGames {
 
         if is_privileged {
             if let Some(rest) = strip_prefix_ci(trimmed, "!anket ") {
-                let sep = if rest.contains(",,") { ",," } else { "|" };
+                let custom_sep = separator.trim();
+                let sep = if !custom_sep.is_empty() && rest.contains(custom_sep) {
+                    custom_sep
+                } else if rest.contains(",,") {
+                    ",,"
+                } else {
+                    "|"
+                };
                 let parts: Vec<String> = rest
                     .split(sep)
                     .map(|p| p.trim().to_string())
@@ -435,19 +443,19 @@ mod tests {
     #[test]
     fn minigames_handles_poll_and_dice() {
         let mut mg = MiniGames::new();
-        assert!(mg.handle_command("Ali", "!zar", false).unwrap().contains("zar attı"));
+        assert!(mg.handle_command("Ali", "!zar", false, ",,").unwrap().contains("zar attı"));
         assert!(
-            mg.handle_command("Mod", "!anket Oyun? ,, 30 ,, CS2 ,, Valo", true)
+            mg.handle_command("Mod", "!anket Oyun? ,, 30 ,, CS2 ,, Valo", true, ",,")
                 .unwrap()
                 .contains("30 saniye")
         );
         assert_eq!(mg.poll.as_ref().unwrap().duration_secs, Some(30));
         assert_eq!(mg.poll.as_ref().unwrap().options, vec!["CS2", "Valo"]);
-        mg.handle_command("Ali", "!oy cs2", false);
-        mg.handle_command("Ali", "!oy 2", false); // duplicate voter ignored
-        mg.handle_command("Veli", "!oy 2", false);
+        mg.handle_command("Ali", "!oy cs2", false, ",,");
+        mg.handle_command("Ali", "!oy 2", false, ",,"); // duplicate voter ignored
+        mg.handle_command("Veli", "!oy 2", false, ",,");
         assert_eq!(mg.poll.as_ref().unwrap().votes, vec![1, 1]);
-        assert!(mg.handle_command("Mod", "!anketkapat", true).unwrap().contains("Anket kapandı"));
+        assert!(mg.handle_command("Mod", "!anketkapat", true, ",,").unwrap().contains("Anket kapandı"));
     }
 
     #[test]
