@@ -81,6 +81,32 @@ enum UiMsg {
     StreamLive(bool),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+enum MinRole {
+    #[default]
+    Everyone,
+    Subscriber,
+    Moderator,
+}
+
+impl MinRole {
+    fn label(self) -> &'static str {
+        match self {
+            MinRole::Everyone => "Herkes",
+            MinRole::Subscriber => "Abone / VIP+",
+            MinRole::Moderator => "Mod / Yayinci",
+        }
+    }
+
+    fn allows(self, is_privileged: bool, is_subscriber: bool) -> bool {
+        match self {
+            MinRole::Everyone => true,
+            MinRole::Subscriber => is_privileged || is_subscriber,
+            MinRole::Moderator => is_privileged,
+        }
+    }
+}
+
 struct LiveSettings {
     speed: f32,
     delay_seconds: f64,
@@ -88,6 +114,7 @@ struct LiveSettings {
     read_username: bool,
     muted: bool,
     vip_speed_mult: f32,
+    tts_min_role: MinRole,
     greeter_enabled: bool,
     minigames_enabled: bool,
     hype_enabled: bool,
@@ -96,8 +123,10 @@ struct LiveSettings {
     soundboard_dir: String,
     soundboard_volume: f32,
     soundboard_cooldown_secs: u32,
+    soundboard_delay_secs: f32,
     soundboard_device: Option<usize>,
     soundboard_chat_enabled: bool,
+    soundboard_min_role: MinRole,
 }
 
 enum BackendCmd {
@@ -125,8 +154,10 @@ struct SavedSession {
     read_username: bool,
     muted: bool,
     vip_speed_mult: f32,
+    tts_min_role: MinRole,
     // Clip settings
     clip_output_dir: String,
+    clip_delay_secs: f32,
     clip_hotkey_vk: u16,
     clip_buffer_seconds: u32,
     clip_fps: u32,
@@ -151,8 +182,10 @@ struct SavedSession {
     soundboard_dir: String,
     soundboard_volume: f32,
     soundboard_cooldown_secs: u32,
+    soundboard_delay_secs: f32,
     soundboard_device: Option<usize>,
     soundboard_chat_enabled: bool,
+    soundboard_min_role: MinRole,
     overlay_port: u16,
 }
 
@@ -168,7 +201,9 @@ impl Default for SavedSession {
             read_username: true,
             muted: false,
             vip_speed_mult: 1.15,
+            tts_min_role: MinRole::Everyone,
             clip_output_dir: String::new(),
+            clip_delay_secs: 0.0,
             clip_hotkey_vk: def_clip.hotkey_vk,
             clip_buffer_seconds: def_clip.buffer_seconds,
             clip_fps: def_clip.fps,
@@ -192,8 +227,10 @@ impl Default for SavedSession {
             soundboard_dir: String::new(),
             soundboard_volume: 0.85,
             soundboard_cooldown_secs: 3,
+            soundboard_delay_secs: 0.0,
             soundboard_device: None,
             soundboard_chat_enabled: true,
+            soundboard_min_role: MinRole::Everyone,
             overlay_port: 8790,
         }
     }
@@ -308,6 +345,7 @@ struct KickTtsApp {
     delay_seconds: f32,
     read_username: bool,
     muted: bool,
+    tts_min_role: MinRole,
 
     test_text: String,
     now_speaking: Option<String>,
@@ -320,9 +358,11 @@ struct KickTtsApp {
     clip_status_is_err: bool,
     clip_keyword_name: String,
     clip_on_chat_command: bool,
+    clip_delay_secs: f32,
     auto_buffer_on_live: bool,
     stream_is_live: bool,
     last_chat_clip: Option<Instant>,
+    pending_clips: Vec<(Instant, String)>,
 
     // Growth features state
     overlay_port: u16,
@@ -337,8 +377,10 @@ struct KickTtsApp {
     soundboard_dir: String,
     soundboard_volume: f32,
     soundboard_cooldown_secs: u32,
+    soundboard_delay_secs: f32,
     soundboard_device: Option<usize>,
     soundboard_chat_enabled: bool,
+    soundboard_min_role: MinRole,
     soundboard_items: Vec<(String, PathBuf)>,
     sfx_cancel: Arc<AtomicBool>,
     active_poll: Option<PollState>,
@@ -398,6 +440,7 @@ impl KickTtsApp {
             read_username: saved.read_username,
             muted: saved.muted,
             vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
+            tts_min_role: saved.tts_min_role,
             greeter_enabled: saved.greeter_enabled,
             minigames_enabled: saved.minigames_enabled,
             hype_enabled: saved.hype_enabled,
@@ -406,8 +449,10 @@ impl KickTtsApp {
             soundboard_dir: saved.soundboard_dir.clone(),
             soundboard_volume: saved.soundboard_volume.clamp(0.0, 2.0),
             soundboard_cooldown_secs: saved.soundboard_cooldown_secs.min(60),
+            soundboard_delay_secs: saved.soundboard_delay_secs.clamp(0.0, 10.0),
             soundboard_device: saved.soundboard_device,
             soundboard_chat_enabled: saved.soundboard_chat_enabled,
+            soundboard_min_role: saved.soundboard_min_role,
         }));
         let stats = Arc::new(Mutex::new(StreamStats::default()));
         let sfx_cancel = Arc::new(AtomicBool::new(false));
@@ -489,6 +534,7 @@ impl KickTtsApp {
             delay_seconds: init_delay,
             read_username: saved.read_username,
             muted: saved.muted,
+            tts_min_role: saved.tts_min_role,
             test_text: "Merhaba yayin! EMA Lightning Rust masaustu arayuzunden calisiyor."
                 .to_string(),
             now_speaking: None,
@@ -500,9 +546,11 @@ impl KickTtsApp {
             clip_status_is_err: false,
             clip_keyword_name: String::new(),
             clip_on_chat_command: saved.clip_on_chat_command,
+            clip_delay_secs: saved.clip_delay_secs.clamp(0.0, 15.0),
             auto_buffer_on_live: saved.auto_buffer_on_live,
             stream_is_live: false,
             last_chat_clip: None,
+            pending_clips: Vec::new(),
             overlay_port: saved.overlay_port,
             overlay_running: false,
             overlay_status: "Kapali".to_string(),
@@ -516,8 +564,10 @@ impl KickTtsApp {
             soundboard_dir: saved.soundboard_dir,
             soundboard_volume: saved.soundboard_volume.clamp(0.0, 2.0),
             soundboard_cooldown_secs: saved.soundboard_cooldown_secs.min(60),
+            soundboard_delay_secs: saved.soundboard_delay_secs.clamp(0.0, 10.0),
             soundboard_device,
             soundboard_chat_enabled: saved.soundboard_chat_enabled,
+            soundboard_min_role: saved.soundboard_min_role,
             sfx_cancel,
             active_poll: None,
             summary_text: String::new(),
@@ -538,7 +588,9 @@ impl KickTtsApp {
             read_username: self.read_username,
             muted: self.muted,
             vip_speed_mult: self.vip_speed_mult,
+            tts_min_role: self.tts_min_role,
             clip_output_dir: self.clip_output_text.trim().to_string(),
+            clip_delay_secs: self.clip_delay_secs,
             clip_hotkey_vk: self.clip_cfg.hotkey_vk,
             clip_buffer_seconds: self.clip_cfg.buffer_seconds,
             clip_fps: self.clip_cfg.fps,
@@ -562,8 +614,10 @@ impl KickTtsApp {
             soundboard_dir: self.soundboard_dir.trim().to_string(),
             soundboard_volume: self.soundboard_volume,
             soundboard_cooldown_secs: self.soundboard_cooldown_secs,
+            soundboard_delay_secs: self.soundboard_delay_secs,
             soundboard_device: self.soundboard_device,
             soundboard_chat_enabled: self.soundboard_chat_enabled,
+            soundboard_min_role: self.soundboard_min_role,
             overlay_port: self.overlay_port,
         });
     }
@@ -576,6 +630,7 @@ impl KickTtsApp {
         s.read_username = self.read_username;
         s.muted = self.muted;
         s.vip_speed_mult = self.vip_speed_mult;
+        s.tts_min_role = self.tts_min_role;
         s.greeter_enabled = self.greeter_enabled;
         s.minigames_enabled = self.minigames_enabled;
         s.hype_enabled = self.hype_enabled;
@@ -584,8 +639,10 @@ impl KickTtsApp {
         s.soundboard_dir = self.soundboard_dir.trim().to_string();
         s.soundboard_volume = self.soundboard_volume;
         s.soundboard_cooldown_secs = self.soundboard_cooldown_secs;
+        s.soundboard_delay_secs = self.soundboard_delay_secs;
         s.soundboard_device = self.soundboard_device;
         s.soundboard_chat_enabled = self.soundboard_chat_enabled;
+        s.soundboard_min_role = self.soundboard_min_role;
     }
 
     fn push_feed(&mut self, entry: FeedEntry) {
@@ -611,6 +668,40 @@ impl KickTtsApp {
     }
 
     fn drain_ui_events(&mut self) {
+        let now = Instant::now();
+        let mut due_clips = Vec::new();
+        self.pending_clips.retain(|(when, reason)| {
+            if now >= *when {
+                due_clips.push(reason.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for reason in due_clips {
+            if !self.clip_engine.is_buffering() {
+                continue;
+            }
+            match self.save_clip_with_sidecar(&reason) {
+                Ok(info) => {
+                    self.clip_status = format!(
+                        "Gecikmeli klip ({reason}): {}",
+                        info.path.display()
+                    );
+                    self.clip_status_is_err = false;
+                    self.push_feed(FeedEntry {
+                        kind: FeedKind::System,
+                        user: "Klip".to_string(),
+                        text: format!("{reason} -> {}", info.path.display()),
+                        tag: "klip",
+                    });
+                }
+                Err(err) => {
+                    self.clip_status = format!("Klip hatasi: {err}");
+                    self.clip_status_is_err = true;
+                }
+            }
+        }
         while let Ok(msg) = self.ui_rx.try_recv() {
             match msg {
                 UiMsg::ModelStatus(status, ready) => {
@@ -716,25 +807,32 @@ impl KickTtsApp {
                         }
                         continue;
                     }
-                    match self.save_clip_with_sidecar(&reason) {
-                        Ok(info) => {
-                            self.last_chat_clip = Some(Instant::now());
-                            self.clip_status = format!(
-                                "Otomatik klip ({reason}): {}",
-                                info.path.display()
-                            );
-                            self.clip_status_is_err = false;
-                            self.push_feed(FeedEntry {
-                                kind: FeedKind::System,
-                                user: "Klip".to_string(),
-                                text: format!("{reason} -> {}", info.path.display()),
-                                tag: "klip",
-                            });
+                    let delay_secs = self.clip_delay_secs;
+                    if delay_secs <= 0.0 {
+                        match self.save_clip_with_sidecar(&reason) {
+                            Ok(info) => {
+                                self.last_chat_clip = Some(Instant::now());
+                                self.clip_status = format!(
+                                    "Otomatik klip ({reason}): {}",
+                                    info.path.display()
+                                );
+                                self.clip_status_is_err = false;
+                                self.push_feed(FeedEntry {
+                                    kind: FeedKind::System,
+                                    user: "Klip".to_string(),
+                                    text: format!("{reason} -> {}", info.path.display()),
+                                    tag: "klip",
+                                });
+                            }
+                            Err(err) => {
+                                self.clip_status = format!("Klip hatasi: {err}");
+                                self.clip_status_is_err = true;
+                            }
                         }
-                        Err(err) => {
-                            self.clip_status = format!("Klip hatasi: {err}");
-                            self.clip_status_is_err = true;
-                        }
+                    } else {
+                        self.last_chat_clip = Some(Instant::now());
+                        self.pending_clips
+                            .push((Instant::now() + Duration::from_secs_f32(delay_secs), reason));
                     }
                 }
             }
@@ -867,7 +965,10 @@ impl eframe::App for KickTtsApp {
             self.sync_settings();
             self.persist_session();
         }
-        if self.clip_engine.is_buffering() || self.clip_engine.is_enrolling_keyword() {
+        if self.clip_engine.is_buffering()
+            || self.clip_engine.is_enrolling_keyword()
+            || !self.pending_clips.is_empty()
+        {
             ui.ctx().request_repaint_after(Duration::from_millis(120));
         }
     }
@@ -994,6 +1095,27 @@ impl KickTtsApp {
             ) {
                 settings_changed = true;
             }
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Kimler Okuyabilsin").size(12.0).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("tts_min_role_combo")
+                        .width(126.0)
+                        .selected_text(self.tts_min_role.label())
+                        .show_ui(ui, |ui| {
+                            for role in [MinRole::Everyone, MinRole::Subscriber, MinRole::Moderator]
+                            {
+                                if ui
+                                    .selectable_value(&mut self.tts_min_role, role, role.label())
+                                    .clicked()
+                                {
+                                    settings_changed = true;
+                                }
+                            }
+                        });
+                });
+            });
 
             ui.add_space(8.0);
             if ui
@@ -1445,6 +1567,17 @@ impl KickTtsApp {
             }
 
             ui.add_space(6.0);
+            if labeled_slider(
+                ui,
+                "Klip Gecikmesi (Sonrasini yakala)",
+                format!("{:.1}s", self.clip_delay_secs),
+                &mut self.clip_delay_secs,
+                0.0..=15.0,
+                Some(0.5),
+            ) {
+                self.persist_session();
+            }
+            ui.add_space(6.0);
             let per_label = if self.clip_cfg.periodic_auto_clip_secs == 0 {
                 "Kapali".to_string()
             } else {
@@ -1816,6 +1949,41 @@ impl KickTtsApp {
             ) {
                 changed = true;
             }
+            ui.add_space(6.0);
+            if labeled_slider(
+                ui,
+                "Soundboard Gecikmesi (Delay)",
+                format!("{:.1}s", self.soundboard_delay_secs),
+                &mut self.soundboard_delay_secs,
+                0.0..=10.0,
+                Some(0.5),
+            ) {
+                changed = true;
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Kimler Kullanabilsin").size(12.0).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("sb_min_role_combo")
+                        .width(126.0)
+                        .selected_text(self.soundboard_min_role.label())
+                        .show_ui(ui, |ui| {
+                            for role in [MinRole::Everyone, MinRole::Subscriber, MinRole::Moderator]
+                            {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.soundboard_min_role,
+                                        role,
+                                        role.label(),
+                                    )
+                                    .clicked()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+            });
             ui.add_space(6.0);
             field_label(ui, "Soundboard Cikis Cihazi");
             let sb_dev_label = self
@@ -2449,6 +2617,7 @@ async fn run_backend(
                                     current_read_user,
                                     delay,
                                     vip_mult,
+                                    tts_role,
                                     greeter_on,
                                     games_on,
                                     hype_on,
@@ -2457,8 +2626,10 @@ async fn run_backend(
                                     sb_dir,
                                     sb_vol,
                                     sb_cooldown,
+                                    sb_delay,
                                     sb_dev,
                                     sb_chat_on,
+                                    sb_role,
                                     out_dev,
                                 ) = {
                                     let s = settings_ref.lock().unwrap();
@@ -2466,6 +2637,7 @@ async fn run_backend(
                                         s.read_username,
                                         s.delay_seconds,
                                         s.vip_speed_mult,
+                                        s.tts_min_role,
                                         s.greeter_enabled,
                                         s.minigames_enabled,
                                         s.hype_enabled,
@@ -2474,8 +2646,10 @@ async fn run_backend(
                                         s.soundboard_dir.clone(),
                                         s.soundboard_volume,
                                         s.soundboard_cooldown_secs,
+                                        s.soundboard_delay_secs,
                                         s.soundboard_device,
                                         s.soundboard_chat_enabled,
+                                        s.soundboard_min_role,
                                         s.device.clone(),
                                     )
                                 };
@@ -2537,6 +2711,15 @@ async fn run_backend(
                                             reason: format!("Chat: {}", msg.username),
                                         });
                                     } else if sb_chat_on && lowered.starts_with('!') && !sb_dir.is_empty() {
+                                        if !sb_role.allows(msg.is_privileged, msg.is_subscriber) {
+                                            emit(UiMsg::Feed(FeedEntry {
+                                                kind: FeedKind::Filtered,
+                                                user: msg.username.clone(),
+                                                text: format!("{lowered} (yetki yetersiz)"),
+                                                tag: "yetki",
+                                            }));
+                                            continue;
+                                        }
                                         let cooldown_ok = last_sfx.is_none_or(|t| {
                                             t.elapsed()
                                                 >= Duration::from_secs(u64::from(sb_cooldown))
@@ -2551,12 +2734,28 @@ async fn run_backend(
                                                 let target_dev = sb_dev
                                                     .map(|i| i.to_string())
                                                     .or(out_dev);
-                                                play_audio_async(
-                                                    sfx_path,
-                                                    target_dev,
-                                                    sb_vol,
-                                                    Arc::clone(&sfx_cancel_ref),
-                                                );
+                                                let cancel_ref = Arc::clone(&sfx_cancel_ref);
+                                                if sb_delay <= 0.0 {
+                                                    play_audio_async(
+                                                        sfx_path,
+                                                        target_dev,
+                                                        sb_vol,
+                                                        cancel_ref,
+                                                    );
+                                                } else {
+                                                    tokio::spawn(async move {
+                                                        tokio::time::sleep(Duration::from_secs_f32(
+                                                            sb_delay,
+                                                        ))
+                                                        .await;
+                                                        play_audio_async(
+                                                            sfx_path,
+                                                            target_dev,
+                                                            sb_vol,
+                                                            cancel_ref,
+                                                        );
+                                                    });
+                                                }
                                                 emit(UiMsg::Feed(FeedEntry {
                                                     kind: FeedKind::System,
                                                     user: msg.username.clone(),
@@ -2604,6 +2803,16 @@ async fn run_backend(
                                             speed_mult: 1.0,
                                         });
                                     }
+                                }
+
+                                if !tts_role.allows(msg.is_privileged, msg.is_subscriber) {
+                                    emit(UiMsg::Feed(FeedEntry {
+                                        kind: FeedKind::Filtered,
+                                        user: msg.username,
+                                        text: msg.content,
+                                        tag: "yetki",
+                                    }));
+                                    continue;
                                 }
 
                                 let speed_mult = if msg.is_privileged || msg.is_subscriber {

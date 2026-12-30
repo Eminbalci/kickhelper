@@ -196,7 +196,9 @@ pub fn parse_pusher_frame(raw: &str) -> Result<(String, Option<KickEvent>)> {
                     .map(|s| s.to_lowercase());
                 match t.as_deref() {
                     Some("broadcaster") | Some("moderator") => priv_b = true,
-                    Some("subscriber") => sub_b = true,
+                    Some("subscriber") | Some("founder") | Some("vip") | Some("og") => {
+                        sub_b = true
+                    }
                     _ => {}
                 }
             }
