@@ -142,6 +142,7 @@ fn role_checkboxes(ui: &mut egui::Ui, label: &str, perms: &mut RolePermissions) 
 
 struct LiveSettings {
     speed: f32,
+    tts_volume: f32,
     delay_seconds: f64,
     device: Option<String>,
     read_username: bool,
@@ -183,6 +184,7 @@ struct SavedSession {
     chatroom_id: String,
     // TTS settings
     speed: f32,
+    tts_volume: f32,
     delay_seconds: f32,
     audio_device: Option<usize>,
     read_username: bool,
@@ -234,6 +236,7 @@ impl Default for SavedSession {
             channel: String::new(),
             chatroom_id: String::new(),
             speed: 1.0,
+            tts_volume: 1.0,
             delay_seconds: 3.0,
             audio_device: None,
             read_username: true,
@@ -405,6 +408,7 @@ struct KickTtsApp {
     devices: Vec<(usize, String)>,
     selected_device_idx: Option<usize>,
     speed: f32,
+    tts_volume: f32,
     delay_seconds: f32,
     read_username: bool,
     muted: bool,
@@ -503,6 +507,7 @@ impl KickTtsApp {
 
         let live_settings = Arc::new(Mutex::new(LiveSettings {
             speed: init_speed,
+            tts_volume: saved.tts_volume.clamp(0.0, 2.0),
             delay_seconds: init_delay as f64,
             device: selected_device_idx.map(|i| i.to_string()),
             read_username: saved.read_username,
@@ -606,6 +611,7 @@ impl KickTtsApp {
             devices,
             selected_device_idx,
             speed: init_speed,
+            tts_volume: saved.tts_volume.clamp(0.0, 2.0),
             delay_seconds: init_delay,
             read_username: saved.read_username,
             muted: saved.muted,
@@ -663,6 +669,7 @@ impl KickTtsApp {
             channel: self.channel.trim().to_string(),
             chatroom_id: self.chatroom_id_text.trim().to_string(),
             speed: self.speed,
+            tts_volume: self.tts_volume,
             delay_seconds: self.delay_seconds,
             audio_device: self.selected_device_idx,
             read_username: self.read_username,
@@ -709,6 +716,7 @@ impl KickTtsApp {
     fn sync_settings(&self) {
         let mut s = self.live_settings.lock().unwrap();
         s.speed = self.speed;
+        s.tts_volume = self.tts_volume;
         s.delay_seconds = self.delay_seconds as f64;
         s.device = self.selected_device_idx.map(|i| i.to_string());
         s.read_username = self.read_username;
@@ -1174,6 +1182,18 @@ impl KickTtsApp {
                 });
 
             ui.add_space(8.0);
+            if labeled_slider(
+                ui,
+                "TTS Ses Seviyesi",
+                format!("{:.0}%", self.tts_volume * 100.0),
+                &mut self.tts_volume,
+                0.0..=2.0,
+                Some(0.05),
+            ) {
+                settings_changed = true;
+            }
+
+            ui.add_space(6.0);
             if labeled_slider(
                 ui,
                 "Konusma Hizi",
@@ -2646,9 +2666,9 @@ async fn run_backend(
                 let rate = engine.sample_rate();
 
                 while let Some(job) = tts_rx.blocking_recv() {
-                    let (base_speed, want_device, muted) = {
+                    let (base_speed, tts_vol, want_device, muted) = {
                         let s = worker_settings.lock().unwrap();
-                        (s.speed, s.device.clone(), s.muted)
+                        (s.speed, s.tts_volume, s.device.clone(), s.muted)
                     };
                     if muted {
                         continue;
@@ -2682,7 +2702,16 @@ async fn run_backend(
                             seed,
                             &worker_cancel,
                             |chunk| {
-                                p.push_mono(chunk, rate);
+                                let gain = tts_vol.clamp(0.0, 2.0);
+                                if (gain - 1.0).abs() < 0.001 {
+                                    p.push_mono(chunk, rate);
+                                } else {
+                                    let scaled: Vec<f32> = chunk
+                                        .iter()
+                                        .map(|&x| (x * gain).clamp(-1.0, 1.0))
+                                        .collect();
+                                    p.push_mono(&scaled, rate);
+                                }
                             },
                         ) {
                             warn!("Synthesis failed: {err:#}");
