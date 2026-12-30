@@ -344,6 +344,58 @@ fn session_file_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("last_session.json"))
 }
 
+fn profiles_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("profiles")))
+        .unwrap_or_else(|| PathBuf::from("profiles"))
+}
+
+fn list_profiles() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(profiles_dir()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) == Some("json") {
+                p.file_stem().and_then(|s| s.to_str()).map(ToOwned::to_owned)
+            } else {
+                None
+            }
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn save_named_profile(name: &str, data: &SavedSession) -> Result<()> {
+    let safe: String = name
+        .trim()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+        .collect();
+    let safe = safe.trim();
+    if safe.is_empty() {
+        anyhow::bail!("Profil adi bos olamaz.");
+    }
+    let dir = profiles_dir();
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(format!("{safe}.json")), serde_json::to_string_pretty(data)?)?;
+    Ok(())
+}
+
+fn load_named_profile(name: &str) -> Option<SavedSession> {
+    let path = profiles_dir().join(format!("{name}.json"));
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn delete_named_profile(name: &str) {
+    let _ = std::fs::remove_file(profiles_dir().join(format!("{name}.json")));
+}
+
 fn load_saved_session() -> SavedSession {
     std::fs::read_to_string(session_file_path())
         .ok()
@@ -475,6 +527,10 @@ struct KickTtsApp {
     soundboard_items: Vec<(String, PathBuf)>,
     sfx_cancel: Arc<AtomicBool>,
     active_poll: Option<PollState>,
+    profile_list: Vec<String>,
+    selected_profile: String,
+    new_profile_name: String,
+    profile_status: String,
     summary_text: String,
     stats: Arc<Mutex<StreamStats>>,
 
@@ -684,6 +740,10 @@ impl KickTtsApp {
             soundboard_perms: saved.soundboard_perms,
             sfx_cancel,
             active_poll: None,
+            profile_list: list_profiles(),
+            selected_profile: String::new(),
+            new_profile_name: String::new(),
+            profile_status: String::new(),
             summary_text: String::new(),
             stats,
             live_settings,
@@ -693,8 +753,8 @@ impl KickTtsApp {
         }
     }
 
-    fn persist_session(&self) {
-        save_session(&SavedSession {
+    fn snapshot_session(&self) -> SavedSession {
+        SavedSession {
             channel: self.channel.trim().to_string(),
             chatroom_id: self.chatroom_id_text.trim().to_string(),
             speed: self.speed,
@@ -744,7 +804,75 @@ impl KickTtsApp {
             soundboard_chat_enabled: self.soundboard_chat_enabled,
             soundboard_perms: self.soundboard_perms,
             overlay_port: self.overlay_port,
-        });
+        }
+    }
+
+    fn apply_session(&mut self, s: SavedSession) {
+        self.speed = s.speed.clamp(0.25, 4.0);
+        self.tts_volume = s.tts_volume.clamp(0.0, 2.0);
+        self.delay_seconds = s.delay_seconds.clamp(0.0, 30.0);
+        self.selected_device_idx = s
+            .audio_device
+            .filter(|idx| self.devices.iter().any(|(i, _)| i == idx));
+        self.read_username = s.read_username;
+        self.muted = s.muted;
+        self.vip_speed_mult = s.vip_speed_mult.clamp(0.5, 2.0);
+        self.tts_perms = s.tts_perms;
+        self.merge_messages_enabled = s.merge_messages_enabled;
+        self.ducking_enabled = s.ducking_enabled;
+        self.ducking_level = s.ducking_level.clamp(0.05, 0.95);
+        self.alerts_enabled = s.alerts_enabled;
+        if !s.clip_output_dir.trim().is_empty() {
+            self.clip_output_text = s.clip_output_dir.trim().to_string();
+            self.clip_cfg.output_dir = PathBuf::from(&self.clip_output_text);
+            self.clip_engine.load_recent_clips_from_disk(10);
+        }
+        self.clip_delay_secs = s.clip_delay_secs.clamp(0.0, 20.0);
+        self.clip_cfg.post_trigger_delay_secs = self.clip_delay_secs;
+        self.clip_cfg.hotkey_vk = s.clip_hotkey_vk;
+        self.clip_cfg.buffer_seconds = s.clip_buffer_seconds.clamp(5, 60);
+        self.clip_cfg.fps = s.clip_fps.clamp(5, 30);
+        self.clip_cfg.scale_percent = s.clip_scale_percent.clamp(25, 100);
+        self.clip_cfg.jpeg_quality = s.clip_jpeg_quality.clamp(30, 95);
+        self.clip_cfg.record_mic_audio = s.clip_record_mic;
+        self.clip_cfg.record_system_audio = s.clip_record_system;
+        self.clip_cfg.sound_trigger_enabled = s.clip_sound_enabled;
+        self.clip_cfg.sound_trigger_threshold = s.clip_sound_threshold.clamp(0.1, 1.0);
+        self.clip_cfg.periodic_auto_clip_secs = s.clip_periodic_secs;
+        self.clip_cfg.laughter_trigger_enabled = s.clip_laughter_enabled;
+        self.clip_cfg.laughter_threshold = s.clip_laughter_threshold.clamp(0.05, 0.5);
+        self.clip_cfg.keyword_trigger_enabled = s.clip_keyword_enabled;
+        self.clip_cfg.keywords = s.clip_keywords;
+        self.clip_cfg.system_audio_enabled = s.clip_system_audio_enabled;
+        self.clip_cfg.system_audio_threshold = s.clip_system_audio_threshold.clamp(0.1, 1.0);
+        self.clip_cfg.app_audio_rules = s.app_audio_rules;
+        self.clip_on_chat_command = s.clip_on_chat_command;
+        self.auto_buffer_on_live = s.auto_buffer_on_live;
+        self.greeter_enabled = s.greeter_enabled;
+        self.minigames_enabled = s.minigames_enabled;
+        self.poll_separator = s.poll_separator;
+        self.hype_enabled = s.hype_enabled;
+        self.hype_threshold = s.hype_threshold.clamp(2, 50);
+        self.banned_words_csv = s.banned_words;
+        self.soundboard_dir = s.soundboard_dir;
+        self.soundboard_items = scan_soundboard_dir(&self.soundboard_dir);
+        self.soundboard_volume = s.soundboard_volume.clamp(0.0, 2.0);
+        self.soundboard_cooldown_secs = s.soundboard_cooldown_secs.min(60);
+        self.soundboard_delay_secs = s.soundboard_delay_secs.clamp(0.0, 10.0);
+        self.soundboard_device = s
+            .soundboard_device
+            .filter(|idx| self.devices.iter().any(|(i, _)| i == idx));
+        self.soundboard_chat_enabled = s.soundboard_chat_enabled;
+        self.soundboard_perms = s.soundboard_perms;
+        self.overlay_port = s.overlay_port;
+
+        self.clip_engine.update_config(self.clip_cfg.clone());
+        self.sync_settings();
+        self.persist_session();
+    }
+
+    fn persist_session(&self) {
+        save_session(&self.snapshot_session());
     }
 
     fn sync_settings(&self) {
@@ -2088,6 +2216,85 @@ impl KickTtsApp {
 
     fn render_growth_sidebar(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "PROFILLER (OYUN / SOHBET)");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_profile_name)
+                        .hint_text("ornek: Oyun, Sohbet")
+                        .margin(Margin::symmetric(8, 6))
+                        .desired_width(ui.available_width() - 94.0),
+                );
+                if primary_button(ui, "Kaydet", 86.0).clicked() {
+                    let snap = self.snapshot_session();
+                    let target = if !self.new_profile_name.trim().is_empty() {
+                        self.new_profile_name.trim().to_string()
+                    } else {
+                        self.selected_profile.clone()
+                    };
+                    match save_named_profile(&target, &snap) {
+                        Ok(()) => {
+                            self.selected_profile = target.clone();
+                            self.new_profile_name.clear();
+                            self.profile_list = list_profiles();
+                            self.profile_status = format!("Kaydedildi: {target}");
+                        }
+                        Err(err) => {
+                            self.profile_status = err.to_string();
+                        }
+                    }
+                }
+            });
+            if !self.profile_list.is_empty() {
+                ui.add_space(6.0);
+                let sel_label = if self.selected_profile.is_empty() {
+                    "Profil sec..."
+                } else {
+                    self.selected_profile.as_str()
+                };
+                egui::ComboBox::from_id_salt("profile_select_combo")
+                    .width(ui.available_width())
+                    .selected_text(sel_label)
+                    .show_ui(ui, |ui| {
+                        for name in &self.profile_list {
+                            ui.selectable_value(
+                                &mut self.selected_profile,
+                                name.clone(),
+                                name,
+                            );
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let half_w = (ui.available_width() - 8.0) * 0.5;
+                    if secondary_button(ui, "Yukle", half_w).clicked()
+                        && !self.selected_profile.is_empty()
+                    {
+                        if let Some(data) = load_named_profile(&self.selected_profile) {
+                            let name = self.selected_profile.clone();
+                            self.apply_session(data);
+                            self.profile_status = format!("Yuklendi: {name}");
+                            changed = true;
+                        }
+                    }
+                    if danger_button(ui, "Sil", half_w).clicked()
+                        && !self.selected_profile.is_empty()
+                    {
+                        delete_named_profile(&self.selected_profile);
+                        self.profile_status = format!("Silindi: {}", self.selected_profile);
+                        self.selected_profile.clear();
+                        self.profile_list = list_profiles();
+                    }
+                });
+            }
+            if !self.profile_status.is_empty() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(&self.profile_status).size(11.5).color(ACCENT));
+            }
+        });
+
+        ui.add_space(10.0);
 
         card_frame().show(ui, |ui| {
             section_title(ui, "OBS CANLI OVERLAY");
