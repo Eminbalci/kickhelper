@@ -2154,7 +2154,7 @@ impl KickTtsApp {
                 for (i, (opt, &votes)) in poll.options.iter().zip(poll.votes.iter()).enumerate() {
                     let pct = (votes as f32 / total) * 100.0;
                     ui.label(
-                        RichText::new(format!("!oy {}  —  {} ({votes} oy, {pct:.0}%)", i + 1, opt))
+                        RichText::new(format!("!oy {}  /  !oy {}  ({votes} oy, {pct:.0}%)", i + 1, opt))
                             .size(12.5)
                             .color(ACCENT),
                     );

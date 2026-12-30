@@ -206,8 +206,9 @@ impl MiniGames {
 
         if is_privileged {
             if let Some(rest) = strip_prefix_ci(trimmed, "!anket ") {
+                let sep = if rest.contains(",,") { ",," } else { "|" };
                 let parts: Vec<String> = rest
-                    .split('|')
+                    .split(sep)
                     .map(|p| p.trim().to_string())
                     .filter(|p| !p.is_empty())
                     .collect();
@@ -241,12 +242,25 @@ impl MiniGames {
         }
 
         if let Some(rest) = strip_prefix_ci(trimmed, "!oy") {
-            if let Ok(choice) = rest.trim().parse::<usize>() {
-                if let Some(ref mut poll) = self.poll {
-                    if poll.active && choice >= 1 && choice <= poll.options.len() {
+            let arg = rest.trim();
+            if let Some(ref mut poll) = self.poll {
+                if poll.active && !arg.is_empty() {
+                    let target_idx = if let Ok(choice) = arg.parse::<usize>() {
+                        if choice >= 1 && choice <= poll.options.len() {
+                            Some(choice - 1)
+                        } else {
+                            None
+                        }
+                    } else {
+                        let lowered_arg = arg.to_lowercase();
+                        poll.options
+                            .iter()
+                            .position(|opt| opt.trim().to_lowercase() == lowered_arg)
+                    };
+                    if let Some(idx) = target_idx {
                         let key = username.to_lowercase();
                         if poll.voters.insert(key) {
-                            poll.votes[choice - 1] += 1;
+                            poll.votes[idx] += 1;
                         }
                     }
                 }
@@ -400,13 +414,14 @@ mod tests {
         let mut mg = MiniGames::new();
         assert!(mg.handle_command("Ali", "!zar", false).unwrap().contains("zar attı"));
         assert!(
-            mg.handle_command("Mod", "!anket Oyun? | CS2 | Valo", true)
+            mg.handle_command("Mod", "!anket Oyun? ,, CS2 ,, Valo", true)
                 .is_some()
         );
-        mg.handle_command("Ali", "!oy 1", false);
+        mg.handle_command("Ali", "!oy cs2", false);
         mg.handle_command("Ali", "!oy 2", false); // duplicate voter ignored
-        assert_eq!(mg.poll.as_ref().unwrap().votes, vec![1, 0]);
-        assert!(mg.handle_command("Mod", "!anketkapat", true).unwrap().contains("CS2"));
+        mg.handle_command("Veli", "!oy 2", false);
+        assert_eq!(mg.poll.as_ref().unwrap().votes, vec![1, 1]);
+        assert!(mg.handle_command("Mod", "!anketkapat", true).unwrap().contains("Anket kapandı"));
     }
 
     #[test]
