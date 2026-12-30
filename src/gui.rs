@@ -108,22 +108,82 @@ enum BackendCmd {
     OverlayAlert(OverlayEvent),
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(default)]
 struct SavedSession {
     channel: String,
     chatroom_id: String,
-    #[serde(default)]
+    // TTS settings
+    speed: f32,
+    delay_seconds: f32,
+    audio_device: Option<usize>,
+    read_username: bool,
+    muted: bool,
+    vip_speed_mult: f32,
+    // Clip settings
     clip_output_dir: String,
-    #[serde(default)]
-    banned_words: String,
-    #[serde(default)]
-    soundboard_paths: Vec<String>,
-    #[serde(default = "default_true")]
+    clip_hotkey_vk: u16,
+    clip_buffer_seconds: u32,
+    clip_fps: u32,
+    clip_scale_percent: u8,
+    clip_jpeg_quality: u8,
+    clip_record_mic: bool,
+    clip_sound_enabled: bool,
+    clip_sound_threshold: f32,
+    clip_periodic_secs: u32,
+    clip_laughter_enabled: bool,
+    clip_laughter_threshold: f32,
+    clip_keyword_enabled: bool,
+    clip_keywords: Vec<crate::voice_triggers::KeywordTemplate>,
+    clip_on_chat_command: bool,
     auto_buffer_on_live: bool,
+    // Growth settings
+    greeter_enabled: bool,
+    minigames_enabled: bool,
+    hype_enabled: bool,
+    hype_threshold: u32,
+    banned_words: String,
+    soundboard_paths: Vec<String>,
+    overlay_port: u16,
 }
 
-fn default_true() -> bool {
-    true
+impl Default for SavedSession {
+    fn default() -> Self {
+        let def_clip = ClipRecorderConfig::default();
+        Self {
+            channel: String::new(),
+            chatroom_id: String::new(),
+            speed: 1.0,
+            delay_seconds: 3.0,
+            audio_device: None,
+            read_username: true,
+            muted: false,
+            vip_speed_mult: 1.15,
+            clip_output_dir: String::new(),
+            clip_hotkey_vk: def_clip.hotkey_vk,
+            clip_buffer_seconds: def_clip.buffer_seconds,
+            clip_fps: def_clip.fps,
+            clip_scale_percent: def_clip.scale_percent,
+            clip_jpeg_quality: def_clip.jpeg_quality,
+            clip_record_mic: def_clip.record_mic_audio,
+            clip_sound_enabled: def_clip.sound_trigger_enabled,
+            clip_sound_threshold: def_clip.sound_trigger_threshold,
+            clip_periodic_secs: def_clip.periodic_auto_clip_secs,
+            clip_laughter_enabled: def_clip.laughter_trigger_enabled,
+            clip_laughter_threshold: def_clip.laughter_threshold,
+            clip_keyword_enabled: def_clip.keyword_trigger_enabled,
+            clip_keywords: Vec::new(),
+            clip_on_chat_command: true,
+            auto_buffer_on_live: true,
+            greeter_enabled: true,
+            minigames_enabled: true,
+            hype_enabled: true,
+            hype_threshold: 8,
+            banned_words: String::new(),
+            soundboard_paths: Vec::new(),
+            overlay_port: 8790,
+        }
+    }
 }
 
 fn default_clips_dir() -> PathBuf {
@@ -245,19 +305,27 @@ impl KickTtsApp {
         apply_dark_theme(&cc.egui_ctx);
 
         let devices = list_output_devices().unwrap_or_default();
-        let selected_device_idx = cfg.device.as_deref().and_then(|sel| {
-            if let Ok(idx) = sel.parse::<usize>() {
-                devices.iter().position(|(i, _)| *i == idx).map(|p| devices[p].0)
-            } else {
-                let needle = sel.to_lowercase();
-                devices
-                    .iter()
-                    .find(|(_, name)| name.to_lowercase().contains(&needle))
-                    .map(|(i, _)| *i)
-            }
-        });
-
         let saved = load_saved_session();
+        let selected_device_idx = cfg
+            .device
+            .as_deref()
+            .and_then(|sel| {
+                if let Ok(idx) = sel.parse::<usize>() {
+                    devices.iter().position(|(i, _)| *i == idx).map(|p| devices[p].0)
+                } else {
+                    let needle = sel.to_lowercase();
+                    devices
+                        .iter()
+                        .find(|(_, name)| name.to_lowercase().contains(&needle))
+                        .map(|(i, _)| *i)
+                }
+            })
+            .or_else(|| {
+                saved
+                    .audio_device
+                    .filter(|idx| devices.iter().any(|(i, _)| i == idx))
+            });
+
         let initial_channel = if !cfg.normalized_channel().is_empty() {
             cfg.normalized_channel()
         } else {
@@ -270,17 +338,20 @@ impl KickTtsApp {
             .map(|id| id.to_string())
             .unwrap_or(saved.chatroom_id.clone());
 
+        let init_speed = saved.speed.clamp(0.25, 4.0);
+        let init_delay = saved.delay_seconds.clamp(0.0, 30.0);
+
         let live_settings = Arc::new(Mutex::new(LiveSettings {
-            speed: cfg.speed,
-            delay_seconds: cfg.delay_seconds,
-            device: cfg.device.clone(),
-            read_username: !cfg.no_username,
-            muted: false,
-            vip_speed_mult: 1.15,
-            greeter_enabled: true,
-            minigames_enabled: true,
-            hype_enabled: true,
-            hype_threshold: 8,
+            speed: init_speed,
+            delay_seconds: init_delay as f64,
+            device: selected_device_idx.map(|i| i.to_string()),
+            read_username: saved.read_username,
+            muted: saved.muted,
+            vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
+            greeter_enabled: saved.greeter_enabled,
+            minigames_enabled: saved.minigames_enabled,
+            hype_enabled: saved.hype_enabled,
+            hype_threshold: saved.hype_threshold.max(2) as usize,
             banned_words_csv: saved.banned_words.clone(),
         }));
         let stats = Arc::new(Mutex::new(StreamStats::default()));
@@ -317,11 +388,27 @@ impl KickTtsApp {
             });
         }
 
-        let mut clip_cfg = ClipRecorderConfig::default();
-        clip_cfg.output_dir = if !saved.clip_output_dir.trim().is_empty() {
-            PathBuf::from(saved.clip_output_dir.trim())
-        } else {
-            default_clips_dir()
+        let clip_cfg = ClipRecorderConfig {
+            buffer_seconds: saved.clip_buffer_seconds.clamp(5, 60),
+            fps: saved.clip_fps.clamp(5, 30),
+            scale_percent: saved.clip_scale_percent.clamp(25, 100),
+            jpeg_quality: saved.clip_jpeg_quality.clamp(30, 95),
+            hotkey_vk: saved.clip_hotkey_vk,
+            output_dir: if !saved.clip_output_dir.trim().is_empty() {
+                PathBuf::from(saved.clip_output_dir.trim())
+            } else {
+                default_clips_dir()
+            },
+            record_mic_audio: saved.clip_record_mic,
+            sound_trigger_enabled: saved.clip_sound_enabled,
+            sound_trigger_threshold: saved.clip_sound_threshold.clamp(0.1, 1.0),
+            periodic_auto_clip_secs: saved.clip_periodic_secs,
+            trigger_cooldown_secs: 15,
+            laughter_trigger_enabled: saved.clip_laughter_enabled,
+            laughter_threshold: saved.clip_laughter_threshold.clamp(0.05, 0.5),
+            keyword_trigger_enabled: saved.clip_keyword_enabled,
+            keyword_max_distance: 0.35,
+            keywords: saved.clip_keywords,
         };
         let clip_output_text = clip_cfg.output_dir.to_string_lossy().to_string();
         let clip_engine = ClipRecorderEngine::new(clip_cfg.clone());
@@ -337,10 +424,10 @@ impl KickTtsApp {
             conn_is_error: false,
             devices,
             selected_device_idx,
-            speed: cfg.speed,
-            delay_seconds: cfg.delay_seconds as f32,
-            read_username: !cfg.no_username,
-            muted: false,
+            speed: init_speed,
+            delay_seconds: init_delay,
+            read_username: saved.read_username,
+            muted: saved.muted,
             test_text: "Merhaba yayin! EMA Lightning Rust masaustu arayuzunden calisiyor."
                 .to_string(),
             now_speaking: None,
@@ -351,18 +438,18 @@ impl KickTtsApp {
             clip_status: String::new(),
             clip_status_is_err: false,
             clip_keyword_name: String::new(),
-            clip_on_chat_command: true,
+            clip_on_chat_command: saved.clip_on_chat_command,
             auto_buffer_on_live: saved.auto_buffer_on_live,
             stream_is_live: false,
             last_chat_clip: None,
-            overlay_port: 8790,
+            overlay_port: saved.overlay_port,
             overlay_running: false,
             overlay_status: "Kapali".to_string(),
-            vip_speed_mult: 1.15,
-            greeter_enabled: true,
-            minigames_enabled: true,
-            hype_enabled: true,
-            hype_threshold: 8,
+            vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
+            greeter_enabled: saved.greeter_enabled,
+            minigames_enabled: saved.minigames_enabled,
+            hype_enabled: saved.hype_enabled,
+            hype_threshold: saved.hype_threshold.clamp(2, 50),
             banned_words_csv: saved.banned_words,
             soundboard_paths: saved.soundboard_paths,
             new_sound_path: String::new(),
@@ -379,10 +466,35 @@ impl KickTtsApp {
         save_session(&SavedSession {
             channel: self.channel.trim().to_string(),
             chatroom_id: self.chatroom_id_text.trim().to_string(),
+            speed: self.speed,
+            delay_seconds: self.delay_seconds,
+            audio_device: self.selected_device_idx,
+            read_username: self.read_username,
+            muted: self.muted,
+            vip_speed_mult: self.vip_speed_mult,
             clip_output_dir: self.clip_output_text.trim().to_string(),
+            clip_hotkey_vk: self.clip_cfg.hotkey_vk,
+            clip_buffer_seconds: self.clip_cfg.buffer_seconds,
+            clip_fps: self.clip_cfg.fps,
+            clip_scale_percent: self.clip_cfg.scale_percent,
+            clip_jpeg_quality: self.clip_cfg.jpeg_quality,
+            clip_record_mic: self.clip_cfg.record_mic_audio,
+            clip_sound_enabled: self.clip_cfg.sound_trigger_enabled,
+            clip_sound_threshold: self.clip_cfg.sound_trigger_threshold,
+            clip_periodic_secs: self.clip_cfg.periodic_auto_clip_secs,
+            clip_laughter_enabled: self.clip_cfg.laughter_trigger_enabled,
+            clip_laughter_threshold: self.clip_cfg.laughter_threshold,
+            clip_keyword_enabled: self.clip_cfg.keyword_trigger_enabled,
+            clip_keywords: self.clip_engine.keywords(),
+            clip_on_chat_command: self.clip_on_chat_command,
+            auto_buffer_on_live: self.auto_buffer_on_live,
+            greeter_enabled: self.greeter_enabled,
+            minigames_enabled: self.minigames_enabled,
+            hype_enabled: self.hype_enabled,
+            hype_threshold: self.hype_threshold,
             banned_words: self.banned_words_csv.clone(),
             soundboard_paths: self.soundboard_paths.clone(),
-            auto_buffer_on_live: self.auto_buffer_on_live,
+            overlay_port: self.overlay_port,
         });
     }
 
@@ -678,6 +790,7 @@ impl eframe::App for KickTtsApp {
 
         if settings_changed {
             self.sync_settings();
+            self.persist_session();
         }
         if self.clip_engine.is_buffering() || self.clip_engine.is_enrolling_keyword() {
             ui.ctx().request_repaint_after(Duration::from_millis(120));
@@ -1199,10 +1312,15 @@ impl KickTtsApp {
         card_frame().show(ui, |ui| {
             section_title(ui, "OTOMATIK TETIKLEYICILER");
 
-            ui.checkbox(
-                &mut self.clip_on_chat_command,
-                "Chate 'klip al' / '!klip' yazilinca klip al",
-            );
+            if ui
+                .checkbox(
+                    &mut self.clip_on_chat_command,
+                    "Chate 'klip al' / '!klip' yazilinca klip al",
+                )
+                .changed()
+            {
+                self.persist_session();
+            }
             ui.add_space(4.0);
             if ui
                 .checkbox(
@@ -1314,6 +1432,7 @@ impl KickTtsApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("Sil").clicked() {
                             self.clip_engine.remove_keyword(&kw.name);
+                            self.persist_session();
                         }
                     });
                 });
@@ -1322,6 +1441,7 @@ impl KickTtsApp {
 
         if cfg_changed {
             self.clip_engine.update_config(self.clip_cfg.clone());
+            self.persist_session();
         }
     }
 
@@ -1710,6 +1830,12 @@ impl KickTtsApp {
                     });
             }
         });
+    }
+}
+
+impl Drop for KickTtsApp {
+    fn drop(&mut self) {
+        self.persist_session();
     }
 }
 
