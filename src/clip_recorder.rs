@@ -14,7 +14,10 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use image::ColorType;
 use image::codecs::jpeg::JpegEncoder;
 
-use crate::app_audio::{AppAudioRule, check_app_rules, poll_active_audio_apps, poll_system_peak};
+use crate::app_audio::{
+    AppAudioRule, check_app_rules, poll_active_audio_apps, poll_system_peak,
+    start_system_loopback_thread,
+};
 use crate::voice_triggers::{KeywordSpotter, KeywordTemplate, LaughterDetector};
 
 pub const HOTKEY_OPTIONS: &[(&str, u16)] = &[
@@ -45,6 +48,7 @@ pub struct ClipRecorderConfig {
     pub hotkey_vk: u16,
     pub output_dir: PathBuf,
     pub record_mic_audio: bool,
+    pub record_system_audio: bool,
     pub sound_trigger_enabled: bool,
     pub sound_trigger_threshold: f32,
     pub periodic_auto_clip_secs: u32,
@@ -70,6 +74,7 @@ impl Default for ClipRecorderConfig {
             hotkey_vk: 0x77, // F8
             output_dir: PathBuf::from("clips"),
             record_mic_audio: true,
+            record_system_audio: true,
             sound_trigger_enabled: false,
             sound_trigger_threshold: 0.65,
             periodic_auto_clip_secs: 0,
@@ -113,6 +118,10 @@ pub struct ClipRecorderEngine {
     ring_buffer: Arc<Mutex<VecDeque<CapturedFrame>>>,
     audio_ring: Arc<Mutex<VecDeque<i16>>>,
     audio_sample_rate: Arc<AtomicU64>,
+    sys_audio_ring: Arc<Mutex<VecDeque<i16>>>,
+    sys_audio_sample_rate: Arc<AtomicU64>,
+    buffer_secs_atomic: Arc<AtomicU64>,
+    loopback_worker: Option<JoinHandle<()>>,
     mic_peak: Arc<Mutex<f32>>,
     pending_trigger_reason: Arc<Mutex<Option<String>>>,
     last_trigger_reason: Arc<Mutex<Option<String>>>,
@@ -125,6 +134,7 @@ pub struct ClipRecorderEngine {
 
 impl ClipRecorderEngine {
     pub fn new(initial: ClipRecorderConfig) -> Self {
+        let init_buf_secs = u64::from(initial.buffer_seconds.clamp(5, 60));
         Self {
             config: Arc::new(Mutex::new(initial)),
             buffering: Arc::new(AtomicBool::new(false)),
@@ -132,6 +142,10 @@ impl ClipRecorderEngine {
             ring_buffer: Arc::new(Mutex::new(VecDeque::new())),
             audio_ring: Arc::new(Mutex::new(VecDeque::new())),
             audio_sample_rate: Arc::new(AtomicU64::new(48_000)),
+            sys_audio_ring: Arc::new(Mutex::new(VecDeque::new())),
+            sys_audio_sample_rate: Arc::new(AtomicU64::new(48_000)),
+            buffer_secs_atomic: Arc::new(AtomicU64::new(init_buf_secs)),
+            loopback_worker: None,
             mic_peak: Arc::new(Mutex::new(0.0)),
             pending_trigger_reason: Arc::new(Mutex::new(None)),
             last_trigger_reason: Arc::new(Mutex::new(None)),
@@ -144,6 +158,8 @@ impl ClipRecorderEngine {
     }
 
     pub fn update_config(&self, next: ClipRecorderConfig) {
+        self.buffer_secs_atomic
+            .store(u64::from(next.buffer_seconds.clamp(5, 60)), Ordering::Relaxed);
         let mut cfg = self.config.lock().unwrap();
         let keywords = cfg.keywords.clone();
         *cfg = next;
@@ -180,7 +196,9 @@ impl ClipRecorderEngine {
             .iter()
             .map(|f| f.jpeg_bytes.len())
             .sum();
-        let audio_bytes = self.audio_ring.lock().unwrap().len() * std::mem::size_of::<i16>();
+        let audio_bytes = (self.audio_ring.lock().unwrap().len()
+            + self.sys_audio_ring.lock().unwrap().len())
+            * std::mem::size_of::<i16>();
         video_bytes + audio_bytes
     }
 
@@ -381,6 +399,8 @@ impl ClipRecorderEngine {
         let ring = Arc::clone(&self.ring_buffer);
         let audio_ring = Arc::clone(&self.audio_ring);
         let audio_sr = Arc::clone(&self.audio_sample_rate);
+        let sys_ring = Arc::clone(&self.sys_audio_ring);
+        let sys_sr = Arc::clone(&self.sys_audio_sample_rate);
         let mic_peak = Arc::clone(&self.mic_peak);
         let pending_reason = Arc::clone(&self.pending_trigger_reason);
         let last_reason = Arc::clone(&self.last_trigger_reason);
@@ -388,6 +408,12 @@ impl ClipRecorderEngine {
         let last_error = Arc::clone(&self.last_error);
 
         self.start_audio_ring_stream();
+        self.loopback_worker = Some(start_system_loopback_thread(
+            Arc::clone(&self.buffering),
+            Arc::clone(&self.sys_audio_ring),
+            Arc::clone(&self.sys_audio_sample_rate),
+            Arc::clone(&self.buffer_secs_atomic),
+        ));
 
         self.worker = Some(thread::spawn(move || {
             let mut prev_hotkey = false;
@@ -469,6 +495,8 @@ impl ClipRecorderEngine {
                             &ring,
                             &audio_ring,
                             audio_sr.load(Ordering::Relaxed) as u32,
+                            &sys_ring,
+                            sys_sr.load(Ordering::Relaxed) as u32,
                             &cfg,
                             &saved,
                             save_reason.clone(),
@@ -494,6 +522,8 @@ impl ClipRecorderEngine {
                             &ring,
                             &audio_ring,
                             audio_sr.load(Ordering::Relaxed) as u32,
+                            &sys_ring,
+                            sys_sr.load(Ordering::Relaxed) as u32,
                             &cfg,
                             &saved,
                             save_reason.clone(),
@@ -539,6 +569,9 @@ impl ClipRecorderEngine {
         self.stop_signal.store(true, Ordering::Relaxed);
         self.buffering.store(false, Ordering::Relaxed);
         self.mic_stream = None;
+        if let Some(handle) = self.loopback_worker.take() {
+            let _ = handle.join();
+        }
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
         }
@@ -547,10 +580,13 @@ impl ClipRecorderEngine {
     pub fn save_instant_replay_with_reason(&self, reason: &str) -> Result<SavedClipInfo> {
         let cfg = self.config.lock().unwrap().clone();
         let sr = self.audio_sample_rate.load(Ordering::Relaxed) as u32;
+        let sys_sr = self.sys_audio_sample_rate.load(Ordering::Relaxed) as u32;
         let info = save_buffer_to_avi(
             &self.ring_buffer,
             &self.audio_ring,
             sr,
+            &self.sys_audio_ring,
+            sys_sr,
             &cfg,
             &self.saved_clips,
             reason.to_string(),
@@ -695,7 +731,9 @@ fn sanitize_folder_name(raw: &str) -> String {
 fn save_buffer_to_avi(
     ring: &Arc<Mutex<VecDeque<CapturedFrame>>>,
     audio_ring: &Arc<Mutex<VecDeque<i16>>>,
-    sample_rate: u32,
+    mic_sample_rate: u32,
+    sys_audio_ring: &Arc<Mutex<VecDeque<i16>>>,
+    sys_sample_rate: u32,
     cfg: &ClipRecorderConfig,
     saved: &Arc<Mutex<Vec<SavedClipInfo>>>,
     reason: String,
@@ -746,26 +784,81 @@ fn save_buffer_to_avi(
     let payloads: Vec<&[u8]> = frames.iter().map(|f| f.jpeg_bytes.as_slice()).collect();
     write_mjpeg_avi(&path, width, height, fps, &payloads)?;
 
-    let audio_samples: Vec<i16> = if cfg.record_mic_audio {
-        let all: Vec<i16> = audio_ring.lock().unwrap().iter().copied().collect();
+    let trim_tail = |samples: Vec<i16>, sr: u32| -> Vec<i16> {
         if video_elapsed > 0.2 {
-            let max_audio = (video_elapsed * f64::from(sample_rate.max(8000))).round() as usize;
-            if all.len() > max_audio {
-                all[all.len() - max_audio..].to_vec()
+            let max_s = (video_elapsed * f64::from(sr.max(8000))).round() as usize;
+            if samples.len() > max_s {
+                samples[samples.len() - max_s..].to_vec()
             } else {
-                all
+                samples
             }
         } else {
-            all
+            samples
         }
+    };
+
+    let mic_samples: Vec<i16> = if cfg.record_mic_audio {
+        trim_tail(
+            audio_ring.lock().unwrap().iter().copied().collect(),
+            mic_sample_rate,
+        )
     } else {
         Vec::new()
     };
+    let sys_samples: Vec<i16> = if cfg.record_system_audio {
+        trim_tail(
+            sys_audio_ring.lock().unwrap().iter().copied().collect(),
+            sys_sample_rate,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let (audio_samples, out_sr) = match (!mic_samples.is_empty(), !sys_samples.is_empty()) {
+        (true, true) => {
+            let target_sr = mic_sample_rate.max(8000);
+            let resampled_sys = if sys_sample_rate.max(8000) == target_sr {
+                sys_samples
+            } else {
+                let ratio = f64::from(sys_sample_rate.max(8000)) / f64::from(target_sr);
+                let out_len = ((sys_samples.len() as f64) / ratio).round() as usize;
+                (0..out_len)
+                    .map(|i| {
+                        let idx = ((i as f64) * ratio).floor() as usize;
+                        sys_samples.get(idx).copied().unwrap_or(0)
+                    })
+                    .collect()
+            };
+            let len = mic_samples.len().max(resampled_sys.len());
+            let mic_offset = len - mic_samples.len();
+            let sys_offset = len - resampled_sys.len();
+            let mixed: Vec<i16> = (0..len)
+                .map(|i| {
+                    let m = if i >= mic_offset {
+                        i32::from(mic_samples[i - mic_offset])
+                    } else {
+                        0
+                    };
+                    let s = if i >= sys_offset {
+                        i32::from(resampled_sys[i - sys_offset])
+                    } else {
+                        0
+                    };
+                    (m + s).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+                })
+                .collect();
+            (mixed, target_sr)
+        }
+        (true, false) => (mic_samples, mic_sample_rate.max(8000)),
+        (false, true) => (sys_samples, sys_sample_rate.max(8000)),
+        (false, false) => (Vec::new(), 48_000),
+    };
+
     let audio_path = if !audio_samples.is_empty() {
         let wav_path = target_dir.join(format!("clip_{timestamp}.wav"));
         let spec = hound::WavSpec {
             channels: 1,
-            sample_rate: sample_rate.max(8000),
+            sample_rate: out_sr,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };

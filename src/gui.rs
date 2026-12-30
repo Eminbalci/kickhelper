@@ -200,6 +200,7 @@ struct SavedSession {
     clip_scale_percent: u8,
     clip_jpeg_quality: u8,
     clip_record_mic: bool,
+    clip_record_system: bool,
     clip_sound_enabled: bool,
     clip_sound_threshold: f32,
     clip_periodic_secs: u32,
@@ -251,6 +252,7 @@ impl Default for SavedSession {
             clip_scale_percent: def_clip.scale_percent,
             clip_jpeg_quality: def_clip.jpeg_quality,
             clip_record_mic: def_clip.record_mic_audio,
+            clip_record_system: def_clip.record_system_audio,
             clip_sound_enabled: def_clip.sound_trigger_enabled,
             clip_sound_threshold: def_clip.sound_trigger_threshold,
             clip_periodic_secs: def_clip.periodic_auto_clip_secs,
@@ -578,6 +580,7 @@ impl KickTtsApp {
                 default_clips_dir()
             },
             record_mic_audio: saved.clip_record_mic,
+            record_system_audio: saved.clip_record_system,
             sound_trigger_enabled: saved.clip_sound_enabled,
             sound_trigger_threshold: saved.clip_sound_threshold.clamp(0.1, 1.0),
             periodic_auto_clip_secs: saved.clip_periodic_secs,
@@ -684,6 +687,7 @@ impl KickTtsApp {
             clip_scale_percent: self.clip_cfg.scale_percent,
             clip_jpeg_quality: self.clip_cfg.jpeg_quality,
             clip_record_mic: self.clip_cfg.record_mic_audio,
+            clip_record_system: self.clip_cfg.record_system_audio,
             clip_sound_enabled: self.clip_cfg.sound_trigger_enabled,
             clip_sound_threshold: self.clip_cfg.sound_trigger_threshold,
             clip_periodic_secs: self.clip_cfg.periodic_auto_clip_secs,
@@ -1602,6 +1606,15 @@ impl KickTtsApp {
                 .checkbox(
                     &mut self.clip_cfg.record_mic_audio,
                     "Mikrofon sesini (.wav) kaydet",
+                )
+                .changed()
+            {
+                cfg_changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut self.clip_cfg.record_system_audio,
+                    "Oyun + Discord sesini (Loopback) kaydet",
                 )
                 .changed()
             {

@@ -148,6 +148,148 @@ pub fn poll_system_peak() -> f32 {
     0.0
 }
 
+/// Captures Windows default render device audio (game + Discord + system) via
+/// WASAPI Loopback into a mono `i16` ring buffer synchronized with wall-clock time.
+#[cfg(windows)]
+pub fn start_system_loopback_thread(
+    running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    out_ring: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<i16>>>,
+    out_sample_rate: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    buffer_seconds: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> std::thread::JoinHandle<()> {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use windows::Win32::Media::Audio::{
+        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+        IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia,
+        eRender,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    };
+
+    std::thread::Builder::new()
+        .name("wasapi-loopback".to_string())
+        .spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                return;
+            };
+            let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else {
+                return;
+            };
+            let Ok(audio_client) = device.Activate::<IAudioClient>(CLSCTX_ALL, None) else {
+                return;
+            };
+            let Ok(pwfx) = audio_client.GetMixFormat() else {
+                return;
+            };
+            let sr = (*pwfx).nSamplesPerSec.max(8000);
+            let channels = (*pwfx).nChannels.max(1) as usize;
+            let bits = (*pwfx).wBitsPerSample;
+            let is_float = bits == 32;
+            out_sample_rate.store(u64::from(sr), Ordering::Relaxed);
+
+            let init_res = audio_client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK,
+                10_000_000, // 1 second buffer
+                0,
+                pwfx,
+                None,
+            );
+            CoTaskMemFree(Some(pwfx as *const _));
+            if init_res.is_err() {
+                return;
+            }
+            let Ok(capture) = audio_client.GetService::<IAudioCaptureClient>() else {
+                return;
+            };
+            if audio_client.Start().is_err() {
+                return;
+            }
+
+            while running.load(Ordering::Relaxed) {
+                let mut packet_len = capture.GetNextPacketSize().unwrap_or(0);
+                if packet_len == 0 {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                while packet_len > 0 && running.load(Ordering::Relaxed) {
+                    let mut data_ptr: *mut u8 = std::ptr::null_mut();
+                    let mut frames: u32 = 0;
+                    let mut flags: u32 = 0;
+                    if capture
+                        .GetBuffer(&mut data_ptr, &mut frames, &mut flags, None, None)
+                        .is_err()
+                    {
+                        break;
+                    }
+                    let silent = (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0;
+                    let max_samples =
+                        (buffer_seconds.load(Ordering::Relaxed).clamp(5, 60) as usize)
+                            * (sr as usize);
+
+                    let mut ring = out_ring.lock().unwrap();
+                    if silent || data_ptr.is_null() {
+                        for _ in 0..frames {
+                            while ring.len() >= max_samples {
+                                ring.pop_front();
+                            }
+                            ring.push_back(0);
+                        }
+                    } else if is_float {
+                        let slice = std::slice::from_raw_parts(
+                            data_ptr as *const f32,
+                            (frames as usize) * channels,
+                        );
+                        for frame in slice.chunks(channels) {
+                            let mono =
+                                frame.iter().copied().sum::<f32>() / (frame.len() as f32);
+                            let s = (mono.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+                            while ring.len() >= max_samples {
+                                ring.pop_front();
+                            }
+                            ring.push_back(s);
+                        }
+                    } else if bits == 16 {
+                        let slice = std::slice::from_raw_parts(
+                            data_ptr as *const i16,
+                            (frames as usize) * channels,
+                        );
+                        for frame in slice.chunks(channels) {
+                            let sum: i32 = frame.iter().map(|&v| i32::from(v)).sum();
+                            let mono = (sum / (frame.len() as i32))
+                                .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                                as i16;
+                            while ring.len() >= max_samples {
+                                ring.pop_front();
+                            }
+                            ring.push_back(mono);
+                        }
+                    }
+                    drop(ring);
+                    let _ = capture.ReleaseBuffer(frames);
+                    packet_len = capture.GetNextPacketSize().unwrap_or(0);
+                }
+            }
+            let _ = audio_client.Stop();
+        })
+        .expect("spawn wasapi loopback thread")
+}
+
+#[cfg(not(windows))]
+pub fn start_system_loopback_thread(
+    _running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    _out_ring: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<i16>>>,
+    _out_sample_rate: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    _buffer_seconds: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(|| {})
+}
+
 pub fn check_app_rules(apps: &[ActiveAudioApp], rules: &[AppAudioRule]) -> Option<String> {
     for rule in rules {
         if !rule.enabled {
