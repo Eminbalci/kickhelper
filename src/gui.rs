@@ -79,6 +79,7 @@ enum UiMsg {
     OverlayStatus(bool, String),
     ExportStatus(String, bool),
     StreamLive(bool),
+    FolderPicked { is_soundboard: bool, path: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -297,28 +298,49 @@ fn save_session(data: &SavedSession) {
 }
 
 #[cfg(windows)]
-fn pick_folder_dialog(initial: &str) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    let escaped = initial.replace('\'', "''");
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; \
-         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-         $d.Description = 'Klip kayit klasorunu sec'; \
-         if (Test-Path '{escaped}') {{ $d.SelectedPath = '{escaped}' }}; \
-         if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.SelectedPath }}"
-    );
-    let out = std::process::Command::new("powershell")
-        .creation_flags(0x0800_0000)
-        .args(["-NoProfile", "-Sta", "-Command", &script])
-        .output()
-        .ok()?;
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if path.is_empty() { None } else { Some(path) }
+fn spawn_folder_dialog(
+    initial: String,
+    is_soundboard: bool,
+    ui_tx: std::sync::mpsc::Sender<UiMsg>,
+    ctx: egui::Context,
+) {
+    std::thread::spawn(move || {
+        use std::os::windows::process::CommandExt;
+        let escaped = initial.replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $top = New-Object System.Windows.Forms.Form; \
+             $top.TopMost = $true; $top.StartPosition = 'CenterScreen'; \
+             $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+             $d.Description = 'Klasor sec'; \
+             if (Test-Path '{escaped}') {{ $d.SelectedPath = '{escaped}' }}; \
+             if ($d.ShowDialog($top) -eq 'OK') {{ Write-Output $d.SelectedPath }}; \
+             $top.Dispose()"
+        );
+        if let Ok(out) = std::process::Command::new("powershell")
+            .creation_flags(0x0800_0000)
+            .args(["-NoProfile", "-Sta", "-Command", &script])
+            .output()
+        {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !path.is_empty() {
+                let _ = ui_tx.send(UiMsg::FolderPicked {
+                    is_soundboard,
+                    path,
+                });
+                ctx.request_repaint();
+            }
+        }
+    });
 }
 
 #[cfg(not(windows))]
-fn pick_folder_dialog(_initial: &str) -> Option<String> {
-    None
+fn spawn_folder_dialog(
+    _initial: String,
+    _is_soundboard: bool,
+    _ui_tx: std::sync::mpsc::Sender<UiMsg>,
+    _ctx: egui::Context,
+) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -389,6 +411,7 @@ struct KickTtsApp {
 
     live_settings: Arc<Mutex<LiveSettings>>,
     cmd_tx: mpsc::UnboundedSender<BackendCmd>,
+    ui_tx: std::sync::mpsc::Sender<UiMsg>,
     ui_rx: std::sync::mpsc::Receiver<UiMsg>,
 }
 
@@ -459,6 +482,7 @@ impl KickTtsApp {
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<BackendCmd>();
         let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiMsg>();
+        let backend_ui_tx = ui_tx.clone();
         let ctx = cc.egui_ctx.clone();
         let backend_settings = Arc::clone(&live_settings);
         let backend_stats = Arc::clone(&stats);
@@ -478,7 +502,7 @@ impl KickTtsApp {
                     backend_stats,
                     backend_sfx_cancel,
                     cmd_rx,
-                    ui_tx,
+                    backend_ui_tx,
                     ctx,
                 ));
             })
@@ -574,6 +598,7 @@ impl KickTtsApp {
             stats,
             live_settings,
             cmd_tx,
+            ui_tx,
             ui_rx,
         }
     }
@@ -754,6 +779,21 @@ impl KickTtsApp {
                 UiMsg::OverlayStatus(running, status) => {
                     self.overlay_running = running;
                     self.overlay_status = status;
+                }
+                UiMsg::FolderPicked {
+                    is_soundboard,
+                    path,
+                } => {
+                    if is_soundboard {
+                        self.soundboard_dir = path;
+                        self.soundboard_items = scan_soundboard_dir(&self.soundboard_dir);
+                        self.sync_settings();
+                    } else {
+                        self.clip_output_text = path.clone();
+                        self.clip_cfg.output_dir = PathBuf::from(&path);
+                        self.clip_engine.update_config(self.clip_cfg.clone());
+                    }
+                    self.persist_session();
                 }
                 UiMsg::ExportStatus(status, is_err) => {
                     self.clip_status = status;
@@ -1405,12 +1445,12 @@ impl KickTtsApp {
             ui.horizontal(|ui| {
                 let half_w = (ui.available_width() - 8.0) * 0.5;
                 if secondary_button(ui, "Klasor Sec...", half_w).clicked() {
-                    if let Some(chosen) = pick_folder_dialog(self.clip_output_text.trim()) {
-                        self.clip_output_text = chosen.clone();
-                        self.clip_cfg.output_dir = PathBuf::from(&chosen);
-                        self.persist_session();
-                        cfg_changed = true;
-                    }
+                    spawn_folder_dialog(
+                        self.clip_output_text.trim().to_string(),
+                        false,
+                        self.ui_tx.clone(),
+                        ui.ctx().clone(),
+                    );
                 }
                 if secondary_button(ui, "Klasoru Ac", half_w).clicked() {
                     let target = self.clip_output_text.trim();
@@ -1908,11 +1948,12 @@ impl KickTtsApp {
             ui.horizontal(|ui| {
                 let third_w = (ui.available_width() - 12.0) / 3.0;
                 if secondary_button(ui, "Sec...", third_w).clicked() {
-                    if let Some(chosen) = pick_folder_dialog(self.soundboard_dir.trim()) {
-                        self.soundboard_dir = chosen;
-                        self.soundboard_items = scan_soundboard_dir(&self.soundboard_dir);
-                        changed = true;
-                    }
+                    spawn_folder_dialog(
+                        self.soundboard_dir.trim().to_string(),
+                        true,
+                        self.ui_tx.clone(),
+                        ui.ctx().clone(),
+                    );
                 }
                 if secondary_button(ui, "Yenile", third_w).clicked() {
                     self.soundboard_items = scan_soundboard_dir(&self.soundboard_dir);
