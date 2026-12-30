@@ -131,7 +131,7 @@ impl FirstTimeGreeter {
             }
         }
         self.last_greet = Some(now);
-        Some(format!("Hos geldin {}!", username.trim()))
+        Some(format!("Hoş geldin {}!", username.trim()))
     }
 }
 
@@ -171,22 +171,22 @@ impl MiniGames {
 
         if lowered == "!zar" {
             let roll = (self.next_u64() % 6) + 1;
-            return Some(format!("{username} zar atti: {roll} geldi!"));
+            return Some(format!("{username} zar attı: {roll} geldi!"));
         }
 
         if let Some(rest) = strip_prefix_ci(trimmed, "!8ball") {
             let answers = [
                 "Kesinlikle evet.",
-                "Buyuk ihtimalle.",
-                "Simdi soylemek zor.",
-                "Pek sanmiyorum.",
-                "Kesinlikle hayir.",
+                "Büyük ihtimalle.",
+                "Şimdi söylemek zor.",
+                "Pek sanmıyorum.",
+                "Kesinlikle hayır.",
                 "Tekrar sor.",
             ];
             let idx = (self.next_u64() as usize) % answers.len();
             let q = rest.trim();
             if q.is_empty() {
-                return Some(format!("{username}, sorunun cevabi: {}", answers[idx]));
+                return Some(format!("{username}, sorunun cevabı: {}", answers[idx]));
             }
             return Some(format!("{username}: {}", answers[idx]));
         }
@@ -201,7 +201,7 @@ impl MiniGames {
             } else {
                 target
             };
-            return Some(format!("{username} ile {target} duello atti! Kazanan: {winner}!"));
+            return Some(format!("{username} ile {target} düello attı! Kazanan: {winner}!"));
         }
 
         if is_privileged {
@@ -222,7 +222,7 @@ impl MiniGames {
                         voters: HashSet::new(),
                         active: true,
                     });
-                    return Some(format!("Yeni anket basladi: {question}. Oy vermek icin unlem oy yazin."));
+                    return Some(format!("Yeni anket başladı: {question}. Oy vermek için ünlem oy yazın."));
                 }
             }
             if lowered == "!anketkapat" {
@@ -235,7 +235,7 @@ impl MiniGames {
                         .max_by_key(|(_, v)| *v)
                         .map(|(o, v)| format!("{o} ({v} oy)"))
                         .unwrap_or_else(|| "oy yok".to_string());
-                    return Some(format!("Anket kapandi! Kazanan: {best}"));
+                    return Some(format!("Anket kapandı! Kazanan: {best}"));
                 }
             }
         }
@@ -391,14 +391,14 @@ mod tests {
 
         let mut gr = FirstTimeGreeter::new(0);
         let t0 = Instant::now();
-        assert_eq!(gr.maybe_greet("Ali", t0).as_deref(), Some("Hos geldin Ali!"));
+        assert_eq!(gr.maybe_greet("Ali", t0).as_deref(), Some("Hoş geldin Ali!"));
         assert_eq!(gr.maybe_greet("ali", t0 + Duration::from_secs(5)), None);
     }
 
     #[test]
     fn minigames_handles_poll_and_dice() {
         let mut mg = MiniGames::new();
-        assert!(mg.handle_command("Ali", "!zar", false).unwrap().contains("zar atti"));
+        assert!(mg.handle_command("Ali", "!zar", false).unwrap().contains("zar attı"));
         assert!(
             mg.handle_command("Mod", "!anket Oyun? | CS2 | Valo", true)
                 .is_some()
