@@ -17,6 +17,10 @@ const DELETE_EVENT: &str = r"App\Events\MessageDeletedEvent";
 const CLEAR_EVENT: &str = r"App\Events\ChatroomClearEvent";
 const LIVE_EVENT: &str = r"App\Events\StreamerIsLive";
 const OFFLINE_EVENT: &str = r"App\Events\StopStreamBroadcast";
+const FOLLOW_EVENT: &str = r"App\Events\FollowersUpdated";
+const SUB_EVENT: &str = r"App\Events\SubscriptionEvent";
+const GIFT_SUB_EVENT: &str = r"App\Events\GiftedSubscriptionsEvent";
+const HOST_EVENT: &str = r"App\Events\StreamHostEvent";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -36,6 +40,7 @@ pub enum KickEvent {
     MessageDeleted { message_id: String },
     ChatroomClear,
     StreamLive(bool),
+    StreamAlert { kind: &'static str, text: String },
 }
 
 pub async fn fetch_chatroom_id(channel_slug: &str) -> Result<u64> {
@@ -121,6 +126,68 @@ pub fn parse_pusher_frame(raw: &str) -> Result<(String, Option<KickEvent>)> {
     }
     if event == OFFLINE_EVENT {
         return Ok((event, Some(KickEvent::StreamLive(false))));
+    }
+    if event == FOLLOW_EVENT {
+        let data: Value = match frame.get("data") {
+            Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
+            Some(v) => v.clone(),
+            None => Value::Null,
+        };
+        let count = data.get("followersCount").and_then(Value::as_u64);
+        let text = match count {
+            Some(c) => format!("Yeni takipçi! Toplam takipçi {c} oldu."),
+            None => "Yeni bir takipçi geldi, hoş geldin!".to_string(),
+        };
+        return Ok((event, Some(KickEvent::StreamAlert { kind: "takip", text })));
+    }
+    if event == SUB_EVENT {
+        let data: Value = match frame.get("data") {
+            Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
+            Some(v) => v.clone(),
+            None => Value::Null,
+        };
+        let user = data
+            .get("username")
+            .and_then(Value::as_str)
+            .unwrap_or("Bir izleyici");
+        let months = data.get("months").and_then(Value::as_u64).unwrap_or(1);
+        let text = format!("{user} abone oldu! {months}. ay kutlu olsun!");
+        return Ok((event, Some(KickEvent::StreamAlert { kind: "abone", text })));
+    }
+    if event == GIFT_SUB_EVENT {
+        let data: Value = match frame.get("data") {
+            Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
+            Some(v) => v.clone(),
+            None => Value::Null,
+        };
+        let gifter = data
+            .get("gifter_username")
+            .and_then(Value::as_str)
+            .unwrap_or("Bir izleyici");
+        let count = data
+            .get("gifted_usernames")
+            .and_then(Value::as_array)
+            .map(|a| a.len())
+            .unwrap_or(1);
+        let text = format!("{gifter}, {count} adet abonelik hediye etti! Çok teşekkürler!");
+        return Ok((event, Some(KickEvent::StreamAlert { kind: "hediye", text })));
+    }
+    if event == HOST_EVENT {
+        let data: Value = match frame.get("data") {
+            Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
+            Some(v) => v.clone(),
+            None => Value::Null,
+        };
+        let host = data
+            .get("host_username")
+            .and_then(Value::as_str)
+            .unwrap_or("Bir yayıncı");
+        let viewers = data
+            .get("number_viewers")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let text = format!("{host}, {viewers} izleyici ile baskın yaptı! Hoş geldiniz!");
+        return Ok((event, Some(KickEvent::StreamAlert { kind: "raid", text })));
     }
     if event == CLEAR_EVENT {
         return Ok((event, Some(KickEvent::ChatroomClear)));

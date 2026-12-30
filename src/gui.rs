@@ -11,7 +11,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
-use crate::app_audio::{ActiveAudioApp, AppAudioRule, poll_active_audio_apps, poll_system_peak};
+use crate::app_audio::{
+    ActiveAudioApp, AppAudioRule, AudioDuckGuard, poll_active_audio_apps, poll_system_peak,
+};
 use crate::audio::{AudioPlayer, list_output_devices, play_audio_async};
 use crate::clip_recorder::{
     ClipRecorderConfig, ClipRecorderEngine, HOTKEY_OPTIONS, hotkey_label,
@@ -149,6 +151,10 @@ struct LiveSettings {
     muted: bool,
     vip_speed_mult: f32,
     tts_perms: RolePermissions,
+    merge_messages_enabled: bool,
+    ducking_enabled: bool,
+    ducking_level: f32,
+    alerts_enabled: bool,
     greeter_enabled: bool,
     minigames_enabled: bool,
     poll_separator: String,
@@ -191,6 +197,10 @@ struct SavedSession {
     muted: bool,
     vip_speed_mult: f32,
     tts_perms: RolePermissions,
+    merge_messages_enabled: bool,
+    ducking_enabled: bool,
+    ducking_level: f32,
+    alerts_enabled: bool,
     // Clip settings
     clip_output_dir: String,
     clip_delay_secs: f32,
@@ -244,6 +254,10 @@ impl Default for SavedSession {
             muted: false,
             vip_speed_mult: 1.15,
             tts_perms: RolePermissions::default(),
+            merge_messages_enabled: true,
+            ducking_enabled: false,
+            ducking_level: 0.35,
+            alerts_enabled: true,
             clip_output_dir: String::new(),
             clip_delay_secs: 10.0,
             clip_hotkey_vk: def_clip.hotkey_vk,
@@ -415,6 +429,10 @@ struct KickTtsApp {
     read_username: bool,
     muted: bool,
     tts_perms: RolePermissions,
+    merge_messages_enabled: bool,
+    ducking_enabled: bool,
+    ducking_level: f32,
+    alerts_enabled: bool,
 
     test_text: String,
     now_speaking: Option<String>,
@@ -516,6 +534,10 @@ impl KickTtsApp {
             muted: saved.muted,
             vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
             tts_perms: saved.tts_perms,
+            merge_messages_enabled: saved.merge_messages_enabled,
+            ducking_enabled: saved.ducking_enabled,
+            ducking_level: saved.ducking_level.clamp(0.05, 0.95),
+            alerts_enabled: saved.alerts_enabled,
             greeter_enabled: saved.greeter_enabled,
             minigames_enabled: saved.minigames_enabled,
             poll_separator: saved.poll_separator.clone(),
@@ -619,6 +641,10 @@ impl KickTtsApp {
             read_username: saved.read_username,
             muted: saved.muted,
             tts_perms: saved.tts_perms,
+            merge_messages_enabled: saved.merge_messages_enabled,
+            ducking_enabled: saved.ducking_enabled,
+            ducking_level: saved.ducking_level.clamp(0.05, 0.95),
+            alerts_enabled: saved.alerts_enabled,
             test_text: "Merhaba yayin! EMA Lightning Rust masaustu arayuzunden calisiyor."
                 .to_string(),
             now_speaking: None,
@@ -679,6 +705,10 @@ impl KickTtsApp {
             muted: self.muted,
             vip_speed_mult: self.vip_speed_mult,
             tts_perms: self.tts_perms,
+            merge_messages_enabled: self.merge_messages_enabled,
+            ducking_enabled: self.ducking_enabled,
+            ducking_level: self.ducking_level,
+            alerts_enabled: self.alerts_enabled,
             clip_output_dir: self.clip_output_text.trim().to_string(),
             clip_delay_secs: self.clip_delay_secs,
             clip_hotkey_vk: self.clip_cfg.hotkey_vk,
@@ -727,6 +757,10 @@ impl KickTtsApp {
         s.muted = self.muted;
         s.vip_speed_mult = self.vip_speed_mult;
         s.tts_perms = self.tts_perms;
+        s.merge_messages_enabled = self.merge_messages_enabled;
+        s.ducking_enabled = self.ducking_enabled;
+        s.ducking_level = self.ducking_level;
+        s.alerts_enabled = self.alerts_enabled;
         s.greeter_enabled = self.greeter_enabled;
         s.minigames_enabled = self.minigames_enabled;
         s.poll_separator = self.poll_separator.trim().to_string();
@@ -1232,6 +1266,37 @@ impl KickTtsApp {
                 .changed()
             {
                 settings_changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut self.merge_messages_enabled,
+                    "Ardisik mesajlari tek cumlede birlestir",
+                )
+                .changed()
+            {
+                settings_changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut self.ducking_enabled,
+                    "Auto-Ducking (TTS konusurken diger sesleri kis)",
+                )
+                .changed()
+            {
+                settings_changed = true;
+            }
+            if self.ducking_enabled {
+                ui.add_space(4.0);
+                if labeled_slider(
+                    ui,
+                    "Ducking Seviyesi (Diger sesler)",
+                    format!("{:.0}%", self.ducking_level * 100.0),
+                    &mut self.ducking_level,
+                    0.05..=0.95,
+                    Some(0.05),
+                ) {
+                    settings_changed = true;
+                }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -2080,6 +2145,15 @@ impl KickTtsApp {
             ui.add_space(6.0);
             if ui
                 .checkbox(
+                    &mut self.alerts_enabled,
+                    "Takip / Abone / Hediye / Raid bildirimi (TTS + OBS)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .checkbox(
                     &mut self.greeter_enabled,
                     "Yeni izleyiciye 'Hos geldin!' de (1 kez)",
                 )
@@ -2679,9 +2753,16 @@ async fn run_backend(
                 let rate = engine.sample_rate();
 
                 while let Some(job) = tts_rx.blocking_recv() {
-                    let (base_speed, tts_vol, want_device, muted) = {
+                    let (base_speed, tts_vol, duck_on, duck_lvl, want_device, muted) = {
                         let s = worker_settings.lock().unwrap();
-                        (s.speed, s.tts_volume, s.device.clone(), s.muted)
+                        (
+                            s.speed,
+                            s.tts_volume,
+                            s.ducking_enabled,
+                            s.ducking_level,
+                            s.device.clone(),
+                            s.muted,
+                        )
                     };
                     if muted {
                         continue;
@@ -2705,6 +2786,11 @@ async fn run_backend(
                         }
                     }
 
+                    let _duck_guard = if duck_on {
+                        Some(AudioDuckGuard::engage(duck_lvl))
+                    } else {
+                        None
+                    };
                     worker_cancel.store(false, Ordering::Relaxed);
                     emit(UiMsg::Speaking(job.text.clone()));
                     let _ = worker_overlay.send(OverlayEvent::new("tts", job.text.clone()));
@@ -2816,6 +2902,9 @@ async fn run_backend(
 
                 chat_task = Some(tokio::spawn(async move {
                     let deleted_ids = Arc::new(Mutex::new(HashSet::<String>::new()));
+                    let pending_merges = Arc::new(Mutex::new(
+                        std::collections::HashMap::<String, (String, String, u64)>::new(),
+                    ));
                     let clear_epoch = Arc::new(AtomicU64::new(0));
                     let mut last_read_user = settings_ref.lock().unwrap().read_username;
                     let mut msg_filter = MessageFilter::new(
@@ -2838,6 +2927,23 @@ async fn run_backend(
 
                     while let Some(ev) = chat_rx.recv().await {
                         match ev {
+                            KickEvent::StreamAlert { kind, text } => {
+                                let alerts_on = settings_ref.lock().unwrap().alerts_enabled;
+                                emit(UiMsg::Feed(FeedEntry {
+                                    kind: FeedKind::System,
+                                    user: kind.to_uppercase(),
+                                    text: text.clone(),
+                                    tag: kind,
+                                }));
+                                if alerts_on {
+                                    let _ = overlay_ref
+                                        .send(OverlayEvent::new("alert", text.clone()));
+                                    let _ = tts_ref.try_send(TtsJob {
+                                        text,
+                                        speed_mult: 1.0,
+                                    });
+                                }
+                            }
                             KickEvent::StreamLive(live) => {
                                 emit(UiMsg::StreamLive(live));
                             }
@@ -2866,6 +2972,7 @@ async fn run_backend(
                                     delay,
                                     vip_mult,
                                     tts_perms,
+                                    merge_on,
                                     greeter_on,
                                     games_on,
                                     poll_sep,
@@ -2887,6 +2994,7 @@ async fn run_backend(
                                         s.delay_seconds,
                                         s.vip_speed_mult,
                                         s.tts_perms,
+                                        s.merge_messages_enabled,
                                         s.greeter_enabled,
                                         s.minigames_enabled,
                                         s.poll_separator.clone(),
@@ -3134,10 +3242,35 @@ async fn run_backend(
                                     } else {
                                         let deleted_ids = Arc::clone(&deleted_ids);
                                         let clear_epoch = Arc::clone(&clear_epoch);
+                                        let pending_merges = Arc::clone(&pending_merges);
                                         let epoch = clear_epoch.load(Ordering::Relaxed);
                                         let msg_id = msg.id.clone();
                                         let user = msg.username.clone();
+                                        let user_key = user.to_lowercase();
                                         let raw_content = msg.content.clone();
+                                        let merged_seq = if merge_on {
+                                            let mut pm = pending_merges.lock().unwrap();
+                                            let entry = pm.entry(user_key.clone()).or_insert((
+                                                String::new(),
+                                                String::new(),
+                                                0,
+                                            ));
+                                            if entry.0.is_empty() {
+                                                entry.0 = raw_content.clone();
+                                                entry.1 = spoken.clone();
+                                            } else {
+                                                entry.0 = format!("{}. {}", entry.0, raw_content);
+                                                entry.1 = if current_read_user {
+                                                    format!("{} \"{}\" dedi", user, entry.0)
+                                                } else {
+                                                    entry.0.clone()
+                                                };
+                                            }
+                                            entry.2 += 1;
+                                            Some(entry.2)
+                                        } else {
+                                            None
+                                        };
                                         let tts_ref = tts_ref.clone();
                                         let chat_ui = chat_ui.clone();
                                         let chat_ctx = chat_ctx.clone();
@@ -3149,6 +3282,7 @@ async fn run_backend(
                                                 chat_ctx.request_repaint();
                                             };
                                             if clear_epoch.load(Ordering::Relaxed) != epoch {
+                                                pending_merges.lock().unwrap().remove(&user_key);
                                                 send(UiMsg::Feed(FeedEntry {
                                                     kind: FeedKind::Deleted,
                                                     user,
@@ -3159,6 +3293,7 @@ async fn run_backend(
                                             }
                                             if let Some(id) = msg_id {
                                                 if deleted_ids.lock().unwrap().remove(&id) {
+                                                    pending_merges.lock().unwrap().remove(&user_key);
                                                     send(UiMsg::Feed(FeedEntry {
                                                         kind: FeedKind::Deleted,
                                                         user,
@@ -3168,14 +3303,32 @@ async fn run_backend(
                                                     return;
                                                 }
                                             }
+                                            let (final_raw, final_spoken) =
+                                                if let Some(seq) = merged_seq {
+                                                    let mut pm = pending_merges.lock().unwrap();
+                                                    if let Some((_, _, cur_seq)) = pm.get(&user_key)
+                                                    {
+                                                        if *cur_seq != seq {
+                                                            // Newer message from same user will speak the merged text
+                                                            return;
+                                                        }
+                                                    }
+                                                    if let Some((r, s, _)) = pm.remove(&user_key) {
+                                                        (r, s)
+                                                    } else {
+                                                        return;
+                                                    }
+                                                } else {
+                                                    (raw_content, spoken)
+                                                };
                                             send(UiMsg::Feed(FeedEntry {
                                                 kind: FeedKind::Chat,
                                                 user,
-                                                text: raw_content,
+                                                text: final_raw,
                                                 tag: "okunacak",
                                             }));
                                             let _ = tts_ref.try_send(TtsJob {
-                                                text: spoken,
+                                                text: final_spoken,
                                                 speed_mult,
                                             });
                                         });

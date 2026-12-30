@@ -290,6 +290,144 @@ pub fn start_system_loopback_thread(
     std::thread::spawn(|| {})
 }
 
+/// Temporarily lowers the volume of all other audio sessions (game, browser, Discord)
+/// to `factor` (0.0..=1.0) and restores their exact original volumes when dropped.
+pub struct AudioDuckGuard {
+    #[cfg(windows)]
+    saved: Vec<(u32, f32)>,
+}
+
+#[cfg(windows)]
+impl AudioDuckGuard {
+    pub fn engage(factor: f32) -> Self {
+        let mut saved = Vec::new();
+        let target_factor = factor.clamp(0.05, 1.0);
+        let my_pid = std::process::id();
+
+        unsafe {
+            use windows::Win32::Media::Audio::{
+                IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2,
+                IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender,
+            };
+            use windows::Win32::System::Com::{
+                CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            };
+            use windows::core::Interface;
+
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                return Self { saved };
+            };
+            let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else {
+                return Self { saved };
+            };
+            let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                return Self { saved };
+            };
+            let Ok(session_enum): Result<IAudioSessionEnumerator, _> =
+                manager.GetSessionEnumerator()
+            else {
+                return Self { saved };
+            };
+            let Ok(count) = session_enum.GetCount() else {
+                return Self { saved };
+            };
+
+            for i in 0..count {
+                let Ok(ctrl) = session_enum.GetSession(i) else {
+                    continue;
+                };
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                let Ok(pid) = ctrl2.GetProcessId() else {
+                    continue;
+                };
+                if pid == 0 || pid == my_pid {
+                    continue;
+                }
+                let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() else {
+                    continue;
+                };
+                let Ok(orig) = vol.GetMasterVolume() else {
+                    continue;
+                };
+                let new_vol = (orig * target_factor).clamp(0.0, 1.0);
+                if vol.SetMasterVolume(new_vol, std::ptr::null()).is_ok() {
+                    saved.push((pid, orig));
+                }
+            }
+        }
+        Self { saved }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for AudioDuckGuard {
+    fn drop(&mut self) {
+        if self.saved.is_empty() {
+            return;
+        }
+        unsafe {
+            use windows::Win32::Media::Audio::{
+                IAudioSessionControl2, IAudioSessionEnumerator, IAudioSessionManager2,
+                IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eMultimedia, eRender,
+            };
+            use windows::Win32::System::Com::{
+                CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            };
+            use windows::core::Interface;
+
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                return;
+            };
+            let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else {
+                return;
+            };
+            let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                return;
+            };
+            let Ok(session_enum): Result<IAudioSessionEnumerator, _> =
+                manager.GetSessionEnumerator()
+            else {
+                return;
+            };
+            let Ok(count) = session_enum.GetCount() else {
+                return;
+            };
+
+            for i in 0..count {
+                let Ok(ctrl) = session_enum.GetSession(i) else {
+                    continue;
+                };
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                let Ok(pid) = ctrl2.GetProcessId() else {
+                    continue;
+                };
+                if let Some(&(_, orig)) = self.saved.iter().find(|(p, _)| *p == pid) {
+                    if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                        let _ = vol.SetMasterVolume(orig.clamp(0.0, 1.0), std::ptr::null());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl AudioDuckGuard {
+    pub fn engage(_factor: f32) -> Self {
+        Self {}
+    }
+}
+
 pub fn check_app_rules(apps: &[ActiveAudioApp], rules: &[AppAudioRule]) -> Option<String> {
     for rule in rules {
         if !rule.enabled {

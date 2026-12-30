@@ -162,6 +162,9 @@ async fn run_headless(cfg: AppConfig) -> Result<()> {
                     KickEvent::StreamLive(live) => {
                         info!("Stream live state changed: {live}");
                     }
+                    KickEvent::StreamAlert { kind, text } => {
+                        info!("Stream alert [{kind}]: {text}");
+                    }
                     KickEvent::MessageDeleted { message_id } => {
                         info!("Message deleted: {message_id}");
                         deleted_ids.lock().unwrap().insert(message_id);
