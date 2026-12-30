@@ -393,7 +393,7 @@ impl ClipRecorderEngine {
         }
     }
 
-    pub fn save_instant_replay(&self) -> Result<SavedClipInfo> {
+    pub fn save_instant_replay_with_reason(&self, reason: &str) -> Result<SavedClipInfo> {
         let cfg = self.config.lock().unwrap().clone();
         let sr = self.audio_sample_rate.load(Ordering::Relaxed) as u32;
         let info = save_buffer_to_avi(
@@ -402,9 +402,9 @@ impl ClipRecorderEngine {
             sr,
             &cfg,
             &self.saved_clips,
-            "Manuel".to_string(),
+            reason.to_string(),
         )?;
-        *self.last_trigger_reason.lock().unwrap() = Some("Manuel".to_string());
+        *self.last_trigger_reason.lock().unwrap() = Some(reason.to_string());
         Ok(info)
     }
 
@@ -508,6 +508,39 @@ impl Drop for ClipRecorderEngine {
     }
 }
 
+fn sanitize_folder_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut out = String::with_capacity(cleaned.len());
+    let mut prev_underscore = false;
+    for ch in cleaned.chars() {
+        if ch == '_' {
+            if !prev_underscore && !out.is_empty() {
+                out.push('_');
+            }
+            prev_underscore = true;
+        } else {
+            out.push(ch);
+            prev_underscore = false;
+        }
+    }
+    let trimmed = out.trim_matches('_').chars().take(48).collect::<String>();
+    if trimmed.is_empty() {
+        "Genel".to_string()
+    } else {
+        trimmed
+    }
+}
+
 fn save_buffer_to_avi(
     ring: &Arc<Mutex<VecDeque<CapturedFrame>>>,
     audio_ring: &Arc<Mutex<VecDeque<i16>>>,
@@ -521,8 +554,13 @@ fn save_buffer_to_avi(
         bail!("Klip bellegi bos — once buffer'i baslat.");
     }
 
-    std::fs::create_dir_all(&cfg.output_dir)?;
-    let timestamp = Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let now = Local::now();
+    let date_dir = now.format("%Y-%m-%d").to_string();
+    let reason_dir = sanitize_folder_name(&reason);
+    let target_dir = cfg.output_dir.join(date_dir).join(reason_dir);
+    std::fs::create_dir_all(&target_dir)?;
+
+    let timestamp = now.format("%Y%m%d_%H%M%S").to_string();
     let game_title = foreground_window_tag();
     let safe_tag: String = game_title
         .chars()
@@ -534,7 +572,7 @@ fn save_buffer_to_avi(
     } else {
         format!("clip_{safe_tag}")
     };
-    let path = cfg.output_dir.join(format!("{prefix}_{timestamp}.avi"));
+    let path = target_dir.join(format!("{prefix}_{timestamp}.avi"));
     let frame_count = frames.len();
     let width = frames[0].width;
     let height = frames[0].height;
@@ -549,7 +587,7 @@ fn save_buffer_to_avi(
         Vec::new()
     };
     let audio_path = if !audio_samples.is_empty() {
-        let wav_path = cfg.output_dir.join(format!("clip_{timestamp}.wav"));
+        let wav_path = target_dir.join(format!("clip_{timestamp}.wav"));
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: sample_rate.max(8000),
@@ -566,18 +604,56 @@ fn save_buffer_to_avi(
         None
     };
 
-    let size_bytes = std::fs::metadata(&path)?.len();
+    // Mux video + mic audio into a single playable 16:9 .mp4 when ffmpeg is available
+    let mp4_path = target_dir.join(format!("{prefix}_{timestamp}.mp4"));
+    let final_path = if mux_to_mp4(&path, audio_path.as_deref(), &mp4_path) {
+        let _ = std::fs::remove_file(&path);
+        mp4_path
+    } else {
+        path
+    };
+
+    let size_bytes = std::fs::metadata(&final_path)?.len();
     let info = SavedClipInfo {
-        path,
+        path: final_path,
         audio_path,
         game_title,
         frames: frame_count,
         size_bytes,
-        created_at: Local::now().format("%H:%M:%S").to_string(),
+        created_at: now.format("%H:%M:%S").to_string(),
         reason,
     };
     saved.lock().unwrap().insert(0, info.clone());
     Ok(info)
+}
+
+fn mux_to_mp4(avi_path: &Path, audio_path: Option<&Path>, out_mp4: &Path) -> bool {
+    let mut cmd = std::process::Command::new("ffmpeg");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.args(["-y", "-v", "error", "-i"]).arg(avi_path);
+    let has_audio = audio_path.is_some_and(Path::is_file);
+    if let Some(ap) = audio_path.filter(|p| p.is_file()) {
+        cmd.arg("-i").arg(ap);
+    }
+    cmd.args([
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "23",
+        "-pix_fmt",
+        "yuv420p",
+    ]);
+    if has_audio {
+        cmd.args(["-c:a", "aac", "-b:a", "128k", "-shortest"]);
+    }
+    cmd.args(["-movflags", "+faststart"]).arg(out_mp4);
+    cmd.status().is_ok_and(|s| s.success()) && out_mp4.is_file()
 }
 
 #[cfg(windows)]

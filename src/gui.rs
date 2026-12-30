@@ -717,7 +717,7 @@ impl KickTtsApp {
     }
 
     fn save_clip_with_sidecar(&mut self, reason: &str) -> Result<crate::clip_recorder::SavedClipInfo> {
-        let info = self.clip_engine.save_instant_replay()?;
+        let info = self.clip_engine.save_instant_replay_with_reason(reason)?;
         let recent_chat: Vec<_> = {
             let mut st = self.stats.lock().unwrap();
             st.record_clip(&info.game_title, reason);
