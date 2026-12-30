@@ -103,6 +103,7 @@ struct CapturedFrame {
     width: u32,
     height: u32,
     jpeg_bytes: Vec<u8>,
+    captured_at: Instant,
 }
 
 pub struct ClipRecorderEngine {
@@ -726,13 +727,37 @@ fn save_buffer_to_avi(
     let frame_count = frames.len();
     let width = frames[0].width;
     let height = frames[0].height;
-    let fps = cfg.fps.clamp(5, 30);
+    let video_elapsed = if frame_count >= 2 {
+        frames[frame_count - 1]
+            .captured_at
+            .duration_since(frames[0].captured_at)
+            .as_secs_f64()
+    } else {
+        0.0
+    };
+    let fps = if frame_count >= 2 && video_elapsed > 0.2 {
+        (((frame_count - 1) as f64) / video_elapsed)
+            .round()
+            .clamp(1.0, 60.0) as u32
+    } else {
+        cfg.fps.clamp(5, 30)
+    };
 
     let payloads: Vec<&[u8]> = frames.iter().map(|f| f.jpeg_bytes.as_slice()).collect();
     write_mjpeg_avi(&path, width, height, fps, &payloads)?;
 
     let audio_samples: Vec<i16> = if cfg.record_mic_audio {
-        audio_ring.lock().unwrap().iter().copied().collect()
+        let all: Vec<i16> = audio_ring.lock().unwrap().iter().copied().collect();
+        if video_elapsed > 0.2 {
+            let max_audio = (video_elapsed * f64::from(sample_rate.max(8000))).round() as usize;
+            if all.len() > max_audio {
+                all[all.len() - max_audio..].to_vec()
+            } else {
+                all
+            }
+        } else {
+            all
+        }
     } else {
         Vec::new()
     };
@@ -941,6 +966,7 @@ fn capture_primary_screen_jpeg(
             width: out_w,
             height: out_h,
             jpeg_bytes,
+            captured_at: Instant::now(),
         })
     }
 }
