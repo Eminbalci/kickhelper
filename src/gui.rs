@@ -1,0 +1,2446 @@
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::JoinHandle;
+use tracing::{error, info, warn};
+
+use crate::audio::{AudioPlayer, list_output_devices, play_wav_async};
+use crate::clip_recorder::{
+    ClipRecorderConfig, ClipRecorderEngine, HOTKEY_OPTIONS, hotkey_label,
+};
+use crate::config::AppConfig;
+use crate::ema::{EmaEngine, ensure_models_downloaded};
+use crate::features::{
+    BannedWordFilter, FirstTimeGreeter, HypeDetector, MiniGames, PollState, StreamStats,
+};
+use crate::filter::MessageFilter;
+use crate::kick::{KickEvent, fetch_chatroom_id, fetch_is_live, listen_forever};
+use crate::overlay::{OverlayEvent, run_overlay_server};
+use crate::shorts_export::{export_vertical_short, write_clip_sidecar};
+
+// Palette — refined dark studio look with Kick green accents
+const BG: Color32 = Color32::from_rgb(10, 12, 14);
+const SIDEBAR_BG: Color32 = Color32::from_rgb(15, 18, 21);
+const CARD: Color32 = Color32::from_rgb(19, 23, 27);
+const INPUT_BG: Color32 = Color32::from_rgb(26, 31, 36);
+const HOVER_BG: Color32 = Color32::from_rgb(35, 42, 49);
+const BORDER: Color32 = Color32::from_rgb(42, 50, 58);
+const BORDER_STRONG: Color32 = Color32::from_rgb(66, 78, 88);
+const TEXT: Color32 = Color32::from_rgb(236, 240, 244);
+const MUTED: Color32 = Color32::from_rgb(142, 155, 166);
+const ACCENT: Color32 = Color32::from_rgb(83, 252, 24);
+const ACCENT_DARK: Color32 = Color32::from_rgb(7, 18, 3);
+const ACCENT_DIM: Color32 = Color32::from_rgb(22, 44, 16);
+const DANGER: Color32 = Color32::from_rgb(255, 86, 98);
+const DANGER_DIM: Color32 = Color32::from_rgb(46, 20, 24);
+const WARN: Color32 = Color32::from_rgb(255, 184, 56);
+const WARN_DIM: Color32 = Color32::from_rgb(42, 33, 16);
+
+#[derive(Clone)]
+enum FeedKind {
+    Chat,
+    Filtered,
+    Deleted,
+    System,
+    Error,
+}
+
+#[derive(Clone)]
+struct FeedEntry {
+    kind: FeedKind,
+    user: String,
+    text: String,
+    tag: &'static str,
+}
+
+struct TtsJob {
+    text: String,
+    speed_mult: f32,
+}
+
+#[derive(Clone)]
+enum UiMsg {
+    ModelStatus(String, bool),
+    KickConnected(u64),
+    KickDisconnected,
+    ConnError(String),
+    Speaking(String),
+    Idle,
+    Feed(FeedEntry),
+    ChatClipTrigger { user: String, reason: String },
+    PollUpdated(Option<PollState>),
+    OverlayStatus(bool, String),
+    ExportStatus(String, bool),
+    StreamLive(bool),
+}
+
+struct LiveSettings {
+    speed: f32,
+    delay_seconds: f64,
+    device: Option<String>,
+    read_username: bool,
+    muted: bool,
+    vip_speed_mult: f32,
+    greeter_enabled: bool,
+    minigames_enabled: bool,
+    hype_enabled: bool,
+    hype_threshold: usize,
+    banned_words_csv: String,
+}
+
+enum BackendCmd {
+    Connect {
+        channel: String,
+        chatroom_id: Option<u64>,
+    },
+    Disconnect,
+    Speak(TtsJob),
+    Skip,
+    StartOverlay(u16),
+    StopOverlay,
+    OverlayAlert(OverlayEvent),
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SavedSession {
+    channel: String,
+    chatroom_id: String,
+    #[serde(default)]
+    clip_output_dir: String,
+    #[serde(default)]
+    banned_words: String,
+    #[serde(default)]
+    soundboard_paths: Vec<String>,
+    #[serde(default = "default_true")]
+    auto_buffer_on_live: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_clips_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("clips")))
+        .or_else(|| std::env::current_dir().ok().map(|d| d.join("clips")))
+        .unwrap_or_else(|| PathBuf::from("clips"))
+}
+
+fn session_file_path() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("last_session.json")))
+        .unwrap_or_else(|| PathBuf::from("last_session.json"))
+}
+
+fn load_saved_session() -> SavedSession {
+    std::fs::read_to_string(session_file_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_session(data: &SavedSession) {
+    if let Ok(json) = serde_json::to_string_pretty(data) {
+        let _ = std::fs::write(session_file_path(), json);
+    }
+}
+
+#[cfg(windows)]
+fn pick_folder_dialog(initial: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let escaped = initial.replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+         $d.Description = 'Klip kayit klasorunu sec'; \
+         if (Test-Path '{escaped}') {{ $d.SelectedPath = '{escaped}' }}; \
+         if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.SelectedPath }}"
+    );
+    let out = std::process::Command::new("powershell")
+        .creation_flags(0x0800_0000)
+        .args(["-NoProfile", "-Sta", "-Command", &script])
+        .output()
+        .ok()?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if path.is_empty() { None } else { Some(path) }
+}
+
+#[cfg(not(windows))]
+fn pick_folder_dialog(_initial: &str) -> Option<String> {
+    None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActiveTab {
+    KickTts,
+    Clipper,
+    Growth,
+}
+
+struct KickTtsApp {
+    tab: ActiveTab,
+
+    channel: String,
+    chatroom_id_text: String,
+    connected_room: Option<u64>,
+    model_ready: bool,
+    model_status: String,
+    conn_status: String,
+    conn_is_error: bool,
+
+    devices: Vec<(usize, String)>,
+    selected_device_idx: Option<usize>,
+    speed: f32,
+    delay_seconds: f32,
+    read_username: bool,
+    muted: bool,
+
+    test_text: String,
+    now_speaking: Option<String>,
+    feed: VecDeque<FeedEntry>,
+
+    clip_cfg: ClipRecorderConfig,
+    clip_output_text: String,
+    clip_engine: ClipRecorderEngine,
+    clip_status: String,
+    clip_status_is_err: bool,
+    clip_keyword_name: String,
+    clip_on_chat_command: bool,
+    auto_buffer_on_live: bool,
+    stream_is_live: bool,
+    last_chat_clip: Option<Instant>,
+
+    // Growth features state
+    overlay_port: u16,
+    overlay_running: bool,
+    overlay_status: String,
+    vip_speed_mult: f32,
+    greeter_enabled: bool,
+    minigames_enabled: bool,
+    hype_enabled: bool,
+    hype_threshold: u32,
+    banned_words_csv: String,
+    soundboard_paths: Vec<String>,
+    new_sound_path: String,
+    active_poll: Option<PollState>,
+    summary_text: String,
+    stats: Arc<Mutex<StreamStats>>,
+
+    live_settings: Arc<Mutex<LiveSettings>>,
+    cmd_tx: mpsc::UnboundedSender<BackendCmd>,
+    ui_rx: std::sync::mpsc::Receiver<UiMsg>,
+}
+
+impl KickTtsApp {
+    fn new(cc: &eframe::CreationContext<'_>, cfg: AppConfig) -> Self {
+        apply_dark_theme(&cc.egui_ctx);
+
+        let devices = list_output_devices().unwrap_or_default();
+        let selected_device_idx = cfg.device.as_deref().and_then(|sel| {
+            if let Ok(idx) = sel.parse::<usize>() {
+                devices.iter().position(|(i, _)| *i == idx).map(|p| devices[p].0)
+            } else {
+                let needle = sel.to_lowercase();
+                devices
+                    .iter()
+                    .find(|(_, name)| name.to_lowercase().contains(&needle))
+                    .map(|(i, _)| *i)
+            }
+        });
+
+        let saved = load_saved_session();
+        let initial_channel = if !cfg.normalized_channel().is_empty() {
+            cfg.normalized_channel()
+        } else {
+            saved.channel.clone()
+        };
+        let initial_room = cfg
+            .chatroom_id
+            .or_else(|| saved.chatroom_id.trim().parse::<u64>().ok().filter(|&v| v > 0));
+        let initial_room_text = initial_room
+            .map(|id| id.to_string())
+            .unwrap_or(saved.chatroom_id.clone());
+
+        let live_settings = Arc::new(Mutex::new(LiveSettings {
+            speed: cfg.speed,
+            delay_seconds: cfg.delay_seconds,
+            device: cfg.device.clone(),
+            read_username: !cfg.no_username,
+            muted: false,
+            vip_speed_mult: 1.15,
+            greeter_enabled: true,
+            minigames_enabled: true,
+            hype_enabled: true,
+            hype_threshold: 8,
+            banned_words_csv: saved.banned_words.clone(),
+        }));
+        let stats = Arc::new(Mutex::new(StreamStats::default()));
+
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<BackendCmd>();
+        let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiMsg>();
+        let ctx = cc.egui_ctx.clone();
+        let backend_settings = Arc::clone(&live_settings);
+        let backend_stats = Arc::clone(&stats);
+        let backend_cfg = cfg.clone();
+
+        std::thread::Builder::new()
+            .name("kick-tts-backend".to_string())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+                    .expect("tokio runtime");
+                rt.block_on(run_backend(
+                    backend_cfg,
+                    backend_settings,
+                    backend_stats,
+                    cmd_rx,
+                    ui_tx,
+                    ctx,
+                ));
+            })
+            .expect("spawn backend thread");
+
+        if !initial_channel.is_empty() || initial_room.is_some() {
+            let _ = cmd_tx.send(BackendCmd::Connect {
+                channel: initial_channel.clone(),
+                chatroom_id: initial_room,
+            });
+        }
+
+        let mut clip_cfg = ClipRecorderConfig::default();
+        clip_cfg.output_dir = if !saved.clip_output_dir.trim().is_empty() {
+            PathBuf::from(saved.clip_output_dir.trim())
+        } else {
+            default_clips_dir()
+        };
+        let clip_output_text = clip_cfg.output_dir.to_string_lossy().to_string();
+        let clip_engine = ClipRecorderEngine::new(clip_cfg.clone());
+
+        Self {
+            tab: ActiveTab::KickTts,
+            channel: initial_channel,
+            chatroom_id_text: initial_room_text,
+            connected_room: None,
+            model_ready: false,
+            model_status: "Model yukleniyor...".to_string(),
+            conn_status: String::new(),
+            conn_is_error: false,
+            devices,
+            selected_device_idx,
+            speed: cfg.speed,
+            delay_seconds: cfg.delay_seconds as f32,
+            read_username: !cfg.no_username,
+            muted: false,
+            test_text: "Merhaba yayin! EMA Lightning Rust masaustu arayuzunden calisiyor."
+                .to_string(),
+            now_speaking: None,
+            feed: VecDeque::new(),
+            clip_cfg,
+            clip_output_text,
+            clip_engine,
+            clip_status: String::new(),
+            clip_status_is_err: false,
+            clip_keyword_name: String::new(),
+            clip_on_chat_command: true,
+            auto_buffer_on_live: saved.auto_buffer_on_live,
+            stream_is_live: false,
+            last_chat_clip: None,
+            overlay_port: 8790,
+            overlay_running: false,
+            overlay_status: "Kapali".to_string(),
+            vip_speed_mult: 1.15,
+            greeter_enabled: true,
+            minigames_enabled: true,
+            hype_enabled: true,
+            hype_threshold: 8,
+            banned_words_csv: saved.banned_words,
+            soundboard_paths: saved.soundboard_paths,
+            new_sound_path: String::new(),
+            active_poll: None,
+            summary_text: String::new(),
+            stats,
+            live_settings,
+            cmd_tx,
+            ui_rx,
+        }
+    }
+
+    fn persist_session(&self) {
+        save_session(&SavedSession {
+            channel: self.channel.trim().to_string(),
+            chatroom_id: self.chatroom_id_text.trim().to_string(),
+            clip_output_dir: self.clip_output_text.trim().to_string(),
+            banned_words: self.banned_words_csv.clone(),
+            soundboard_paths: self.soundboard_paths.clone(),
+            auto_buffer_on_live: self.auto_buffer_on_live,
+        });
+    }
+
+    fn sync_settings(&self) {
+        let mut s = self.live_settings.lock().unwrap();
+        s.speed = self.speed;
+        s.delay_seconds = self.delay_seconds as f64;
+        s.device = self.selected_device_idx.map(|i| i.to_string());
+        s.read_username = self.read_username;
+        s.muted = self.muted;
+        s.vip_speed_mult = self.vip_speed_mult;
+        s.greeter_enabled = self.greeter_enabled;
+        s.minigames_enabled = self.minigames_enabled;
+        s.hype_enabled = self.hype_enabled;
+        s.hype_threshold = self.hype_threshold as usize;
+        s.banned_words_csv = self.banned_words_csv.clone();
+    }
+
+    fn push_feed(&mut self, entry: FeedEntry) {
+        self.feed.push_front(entry);
+        while self.feed.len() > 150 {
+            self.feed.pop_back();
+        }
+    }
+
+    fn save_clip_with_sidecar(&mut self, reason: &str) -> Result<crate::clip_recorder::SavedClipInfo> {
+        let info = self.clip_engine.save_instant_replay()?;
+        let recent_chat: Vec<_> = {
+            let mut st = self.stats.lock().unwrap();
+            st.record_clip(&info.game_title, reason);
+            st.recent_chat.iter().cloned().collect()
+        };
+        let _ = write_clip_sidecar(&info.path, &info.game_title, reason, &recent_chat);
+        let _ = self.cmd_tx.send(BackendCmd::OverlayAlert(OverlayEvent::new(
+            "clip",
+            format!("{} ({})", info.game_title, reason),
+        )));
+        Ok(info)
+    }
+
+    fn drain_ui_events(&mut self) {
+        while let Ok(msg) = self.ui_rx.try_recv() {
+            match msg {
+                UiMsg::ModelStatus(status, ready) => {
+                    self.model_status = status.clone();
+                    self.model_ready = ready;
+                    if ready {
+                        self.push_feed(FeedEntry {
+                            kind: FeedKind::System,
+                            user: "Sistem".to_string(),
+                            text: status,
+                            tag: "model",
+                        });
+                    }
+                }
+                UiMsg::KickConnected(room_id) => {
+                    self.connected_room = Some(room_id);
+                    self.chatroom_id_text = room_id.to_string();
+                    self.conn_status = format!("Baglandi (#{room_id})");
+                    self.conn_is_error = false;
+                    self.persist_session();
+                }
+                UiMsg::KickDisconnected => {
+                    self.connected_room = None;
+                    self.conn_status = "Baglanti kesildi.".to_string();
+                    self.conn_is_error = false;
+                }
+                UiMsg::ConnError(err) => {
+                    self.connected_room = None;
+                    self.conn_status = err.clone();
+                    self.conn_is_error = true;
+                    self.push_feed(FeedEntry {
+                        kind: FeedKind::Error,
+                        user: "Hata".to_string(),
+                        text: err,
+                        tag: "hata",
+                    });
+                }
+                UiMsg::Speaking(text) => {
+                    self.now_speaking = Some(text);
+                }
+                UiMsg::Idle => {
+                    self.now_speaking = None;
+                }
+                UiMsg::Feed(entry) => {
+                    self.push_feed(entry);
+                }
+                UiMsg::PollUpdated(poll) => {
+                    self.active_poll = poll;
+                }
+                UiMsg::OverlayStatus(running, status) => {
+                    self.overlay_running = running;
+                    self.overlay_status = status;
+                }
+                UiMsg::ExportStatus(status, is_err) => {
+                    self.clip_status = status;
+                    self.clip_status_is_err = is_err;
+                }
+                UiMsg::StreamLive(live) => {
+                    self.stream_is_live = live;
+                    if live && self.auto_buffer_on_live && !self.clip_engine.is_buffering() {
+                        self.clip_cfg.output_dir = PathBuf::from(self.clip_output_text.trim());
+                        self.clip_engine.update_config(self.clip_cfg.clone());
+                        self.clip_engine.start_buffering();
+                        self.clip_status = "Yayin canli — buffer otomatik baslatildi.".to_string();
+                        self.clip_status_is_err = false;
+                        self.push_feed(FeedEntry {
+                            kind: FeedKind::System,
+                            user: "Klip".to_string(),
+                            text: "Yayin basladi, klip buffer otomatik acildi.".to_string(),
+                            tag: "canli",
+                        });
+                    } else if !live && self.clip_engine.is_buffering() {
+                        self.push_feed(FeedEntry {
+                            kind: FeedKind::System,
+                            user: "Klip".to_string(),
+                            text: "Yayin kapandi (buffer manuel kapatilabilir).".to_string(),
+                            tag: "bilgi",
+                        });
+                    }
+                }
+                UiMsg::ChatClipTrigger { user, reason } => {
+                    let is_hype = reason.starts_with("Chat hype");
+                    if is_hype && !self.hype_enabled {
+                        continue;
+                    }
+                    if !is_hype && !self.clip_on_chat_command {
+                        continue;
+                    }
+                    let cooldown_ok = self
+                        .last_chat_clip
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(15));
+                    if !cooldown_ok {
+                        continue;
+                    }
+                    if !self.clip_engine.is_buffering() {
+                        if !is_hype {
+                            self.push_feed(FeedEntry {
+                                kind: FeedKind::System,
+                                user: "Klip".to_string(),
+                                text: format!("{user} 'klip al' yazdi ama buffer kapali."),
+                                tag: "klip",
+                            });
+                        }
+                        continue;
+                    }
+                    match self.save_clip_with_sidecar(&reason) {
+                        Ok(info) => {
+                            self.last_chat_clip = Some(Instant::now());
+                            self.clip_status = format!(
+                                "Otomatik klip ({reason}): {}",
+                                info.path.display()
+                            );
+                            self.clip_status_is_err = false;
+                            self.push_feed(FeedEntry {
+                                kind: FeedKind::System,
+                                user: "Klip".to_string(),
+                                text: format!("{reason} -> {}", info.path.display()),
+                                tag: "klip",
+                            });
+                        }
+                        Err(err) => {
+                            self.clip_status = format!("Klip hatasi: {err}");
+                            self.clip_status_is_err = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for KickTtsApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.drain_ui_events();
+        let mut settings_changed = false;
+
+        // Top header bar
+        egui::Panel::top("top_header")
+            .frame(
+                egui::Frame::NONE
+                    .fill(SIDEBAR_BG)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .inner_margin(Margin::symmetric(16, 10)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::new(11.0, 26.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::same(4), ACCENT);
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new("KickHelper")
+                                .size(16.5)
+                                .strong()
+                                .color(TEXT),
+                        );
+                        ui.label(
+                            RichText::new("EMA Lightning TTS, Klip & Yayin")
+                                .size(10.5)
+                                .color(MUTED),
+                        );
+                    });
+
+                    ui.add_space(20.0);
+
+                    egui::Frame::NONE
+                        .fill(BG)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::same(3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                if tab_button(ui, "Kick TTS", self.tab == ActiveTab::KickTts, false)
+                                    .clicked()
+                                {
+                                    self.tab = ActiveTab::KickTts;
+                                }
+                                let rec = self.clip_engine.is_buffering();
+                                let label = if rec { "Klip Alici ●" } else { "Klip Alici" };
+                                if tab_button(ui, label, self.tab == ActiveTab::Clipper, rec)
+                                    .clicked()
+                                {
+                                    self.tab = ActiveTab::Clipper;
+                                }
+                                if tab_button(ui, "Yayin", self.tab == ActiveTab::Growth, false)
+                                    .clicked()
+                                {
+                                    self.tab = ActiveTab::Growth;
+                                }
+                            });
+                        });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(room) = self.connected_room {
+                            status_pill(ui, &format!("Kick #{room}"), ACCENT, ACCENT_DIM);
+                        } else {
+                            status_pill(ui, "Bagli degil", MUTED, CARD);
+                        }
+                        ui.add_space(6.0);
+                        if self.model_ready {
+                            status_pill(ui, "EMA Hazir", ACCENT, ACCENT_DIM);
+                        } else {
+                            status_pill(ui, &self.model_status, WARN, WARN_DIM);
+                        }
+                    });
+                });
+            });
+
+        // Fixed left sidebar for controls
+        egui::Panel::left("left_sidebar")
+            .exact_size(396.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(SIDEBAR_BG)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .inner_margin(Margin::symmetric(12, 10)),
+            )
+            .show(ui, |ui| {
+                ui.spacing_mut().scroll.floating = false;
+                ui.spacing_mut().scroll.bar_width = 8.0;
+                egui::ScrollArea::vertical()
+                    .id_salt(match self.tab {
+                        ActiveTab::KickTts => "tts_sidebar_scroll",
+                        ActiveTab::Clipper => "clip_sidebar_scroll",
+                        ActiveTab::Growth => "growth_sidebar_scroll",
+                    })
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, |ui| {
+                        ui.add_space(2.0);
+                        match self.tab {
+                            ActiveTab::KickTts => settings_changed = self.render_tts_sidebar(ui),
+                            ActiveTab::Clipper => self.render_clipper_sidebar(ui),
+                            ActiveTab::Growth => settings_changed = self.render_growth_sidebar(ui),
+                        }
+                        ui.add_space(12.0);
+                    });
+            });
+
+        // Main right content area
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(BG).inner_margin(Margin::same(16)))
+            .show(ui, |ui| match self.tab {
+                ActiveTab::KickTts => self.render_tts_main(ui),
+                ActiveTab::Clipper => self.render_clipper_main(ui),
+                ActiveTab::Growth => self.render_growth_main(ui),
+            });
+
+        if settings_changed {
+            self.sync_settings();
+        }
+        if self.clip_engine.is_buffering() || self.clip_engine.is_enrolling_keyword() {
+            ui.ctx().request_repaint_after(Duration::from_millis(120));
+        }
+    }
+}
+
+impl KickTtsApp {
+    fn render_tts_sidebar(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut settings_changed = false;
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "KICK BAGLANTISI");
+            field_label(ui, "Kanal Adi (slug)");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.channel)
+                    .hint_text("ornek: baygorunmez")
+                    .margin(Margin::symmetric(10, 6))
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(6.0);
+            field_label_with_hint(ui, "Chatroom ID", "Cloudflare 403 olursa");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.chatroom_id_text)
+                    .hint_text("ornek: 30633950")
+                    .margin(Margin::symmetric(10, 6))
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if primary_button(ui, "Baglan", 140.0).clicked() {
+                    self.persist_session();
+                    let parsed_id = self
+                        .chatroom_id_text
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|&v| v > 0);
+                    self.conn_status = "Baglaniliyor...".to_string();
+                    self.conn_is_error = false;
+                    let _ = self.cmd_tx.send(BackendCmd::Connect {
+                        channel: self.channel.trim().to_string(),
+                        chatroom_id: parsed_id,
+                    });
+                }
+                if danger_button(ui, "Kes", 88.0).clicked() {
+                    let _ = self.cmd_tx.send(BackendCmd::Disconnect);
+                }
+            });
+            if !self.conn_status.is_empty() {
+                ui.add_space(6.0);
+                let c = if self.conn_is_error {
+                    DANGER
+                } else if self.connected_room.is_some() {
+                    ACCENT
+                } else {
+                    MUTED
+                };
+                ui.label(RichText::new(&self.conn_status).size(12.0).color(c));
+            }
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "SES AYARLARI");
+            field_label(ui, "Cikis Cihazi");
+            let selected_label = self
+                .selected_device_idx
+                .and_then(|idx| {
+                    self.devices
+                        .iter()
+                        .find(|(i, _)| *i == idx)
+                        .map(|(i, name)| format!("[{i}] {name}"))
+                })
+                .unwrap_or_else(|| "Varsayilan Sistem Cihazi".to_string());
+
+            egui::ComboBox::from_id_salt("audio_device_combo")
+                .width(ui.available_width())
+                .selected_text(selected_label)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_value(
+                            &mut self.selected_device_idx,
+                            None,
+                            "Varsayilan Sistem Cihazi",
+                        )
+                        .clicked()
+                    {
+                        settings_changed = true;
+                    }
+                    for (idx, name) in &self.devices {
+                        if ui
+                            .selectable_value(
+                                &mut self.selected_device_idx,
+                                Some(*idx),
+                                format!("[{idx}] {name}"),
+                            )
+                            .clicked()
+                        {
+                            settings_changed = true;
+                        }
+                    }
+                });
+
+            ui.add_space(8.0);
+            if labeled_slider(
+                ui,
+                "Konusma Hizi",
+                format!("{:.2}x", self.speed),
+                &mut self.speed,
+                0.5..=2.0,
+                Some(0.05),
+            ) {
+                settings_changed = true;
+            }
+
+            ui.add_space(6.0);
+            if labeled_slider(
+                ui,
+                "Silinme Kontrol Gecikmesi",
+                format!("{:.1}s", self.delay_seconds),
+                &mut self.delay_seconds,
+                0.0..=10.0,
+                Some(0.5),
+            ) {
+                settings_changed = true;
+            }
+
+            ui.add_space(8.0);
+            if ui
+                .checkbox(&mut self.read_username, "Gonderen kullanici adini oku")
+                .changed()
+            {
+                settings_changed = true;
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if danger_button(ui, "Atla (!skip)", 110.0).clicked() {
+                    let _ = self.cmd_tx.send(BackendCmd::Skip);
+                }
+                let mute_label = if self.muted { "Sesi Ac" } else { "TTS Sustur" };
+                let btn = if self.muted {
+                    primary_button(ui, mute_label, 110.0)
+                } else {
+                    secondary_button(ui, mute_label, 110.0)
+                };
+                if btn.clicked() {
+                    self.muted = !self.muted;
+                    settings_changed = true;
+                    if self.muted {
+                        let _ = self.cmd_tx.send(BackendCmd::Skip);
+                    }
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "HIZLI SES TESTI");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.test_text)
+                    .desired_rows(2)
+                    .margin(Margin::symmetric(10, 6))
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(6.0);
+            if primary_button(ui, "Simdi Oku", ui.available_width()).clicked() {
+                let txt = self.test_text.trim().to_string();
+                if !txt.is_empty() {
+                    let _ = self.cmd_tx.send(BackendCmd::Speak(TtsJob {
+                        text: txt,
+                        speed_mult: 1.0,
+                    }));
+                }
+            }
+        });
+
+        settings_changed
+    }
+
+    fn render_tts_main(&mut self, ui: &mut egui::Ui) {
+        let (fill, stroke, label_text) = match &self.now_speaking {
+            Some(t) => (ACCENT_DIM, Stroke::new(1.0, ACCENT), t.as_str()),
+            None if self.muted => (DANGER_DIM, Stroke::new(1.0, DANGER), "TTS susturuldu"),
+            None => (CARD, Stroke::new(1.0, BORDER), "Sessiz — mesaj bekleniyor"),
+        };
+        egui::Frame::NONE
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("SU AN OKUNAN").size(10.5).strong().color(MUTED));
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(label_text)
+                                .size(14.5)
+                                .color(if self.now_speaking.is_some() { TEXT } else { MUTED }),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if danger_button(ui, "Atla", 78.0).clicked() {
+                            let _ = self.cmd_tx.send(BackendCmd::Skip);
+                        }
+                    });
+                });
+            });
+
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            section_title(ui, "CANLI CHAT VE TTS AKISI");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{} kayit", self.feed.len()))
+                        .size(11.0)
+                        .color(MUTED),
+                );
+            });
+        });
+
+        egui::ScrollArea::vertical()
+            .id_salt("tts_main_feed_scroll")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
+                if self.feed.is_empty() {
+                    empty_state(
+                        ui,
+                        "Henuz mesaj yok",
+                        "Sol panelden Kick kanalina baglan veya 'Hizli Ses Testi' ile EMA Lightning'i dene.",
+                    );
+                }
+                for item in &self.feed {
+                    let (user_color, tag_bg, bg_color) = match item.kind {
+                        FeedKind::Chat => (ACCENT, ACCENT_DIM, CARD),
+                        FeedKind::Filtered => (MUTED, INPUT_BG, SIDEBAR_BG),
+                        FeedKind::Deleted => (WARN, WARN_DIM, SIDEBAR_BG),
+                        FeedKind::System => (WARN, WARN_DIM, CARD),
+                        FeedKind::Error => (DANGER, DANGER_DIM, CARD),
+                    };
+                    egui::Frame::NONE
+                        .fill(bg_color)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(12, 9))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&item.user)
+                                        .strong()
+                                        .size(12.5)
+                                        .color(user_color),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        egui::Frame::NONE
+                                            .fill(tag_bg)
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(7, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(item.tag)
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(user_color),
+                                                );
+                                            });
+                                    },
+                                );
+                            });
+                            ui.add_space(2.0);
+                            ui.label(RichText::new(&item.text).size(13.0).color(TEXT));
+                        });
+                    ui.add_space(6.0);
+                }
+            });
+    }
+
+    fn render_clipper_sidebar(&mut self, ui: &mut egui::Ui) {
+        let mut cfg_changed = false;
+        let buffering = self.clip_engine.is_buffering();
+        let ram_mb = self.clip_engine.buffer_ram_bytes() as f64 / 1_048_576.0;
+        let frames = self.clip_engine.buffered_frames();
+        let peak = self.clip_engine.mic_peak();
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "KLIP BUFFER");
+
+            ui.horizontal(|ui| {
+                let half_w = (ui.available_width() - 8.0) * 0.5;
+                if buffering {
+                    if danger_button(ui, "Buffer Durdur", half_w).clicked() {
+                        self.clip_engine.stop_buffering();
+                        self.clip_status = "Buffer durduruldu.".to_string();
+                        self.clip_status_is_err = false;
+                    }
+                    if primary_button(ui, "Anlik Klip Al", half_w).clicked() {
+                        match self.save_clip_with_sidecar("Manuel") {
+                            Ok(info) => {
+                                self.clip_status = format!(
+                                    "Kaydedildi ({:.2} MB) + chat baglami",
+                                    info.size_bytes as f64 / 1_048_576.0
+                                );
+                                self.clip_status_is_err = false;
+                            }
+                            Err(err) => {
+                                self.clip_status = err.to_string();
+                                self.clip_status_is_err = true;
+                            }
+                        }
+                    }
+                } else {
+                    if primary_button(ui, "Buffer Baslat", half_w).clicked() {
+                        self.clip_cfg.output_dir = PathBuf::from(self.clip_output_text.trim());
+                        self.clip_engine.update_config(self.clip_cfg.clone());
+                        self.clip_engine.start_buffering();
+                        self.clip_status = "Arka plan kayit basladi.".to_string();
+                        self.clip_status_is_err = false;
+                    }
+                    if secondary_button(ui, "Anlik Klip Al", half_w).clicked() {
+                        match self.save_clip_with_sidecar("Manuel") {
+                            Ok(info) => {
+                                self.clip_status = format!(
+                                    "Kaydedildi ({:.2} MB)",
+                                    info.size_bytes as f64 / 1_048_576.0
+                                );
+                                self.clip_status_is_err = false;
+                            }
+                            Err(err) => {
+                                self.clip_status = err.to_string();
+                                self.clip_status_is_err = true;
+                            }
+                        }
+                    }
+                }
+            });
+
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                mini_stat(ui, "RAM", &format!("{ram_mb:.1} MB"));
+                ui.add_space(6.0);
+                mini_stat(ui, "KARE", &format!("{frames}"));
+                ui.add_space(6.0);
+                mini_stat(ui, "DURUM", if buffering { "KAYITTA" } else { "KAPALI" });
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Mikrofon").size(11.0).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{:.0}%", (peak * 100.0).min(100.0)))
+                            .size(11.0)
+                            .color(MUTED),
+                    );
+                });
+            });
+            ui.add_space(2.0);
+            let bar_w = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 6.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius::same(3), INPUT_BG);
+            let fill_w = rect.width() * peak.clamp(0.0, 1.0);
+            if fill_w > 1.0 {
+                let mut frect = rect;
+                frect.max.x = rect.min.x + fill_w;
+                let color = if peak > 0.75 {
+                    DANGER
+                } else if peak > 0.45 {
+                    WARN
+                } else {
+                    ACCENT
+                };
+                ui.painter().rect_filled(frect, CornerRadius::same(3), color);
+            }
+
+            if let Some(reason) = self.clip_engine.last_trigger_reason() {
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("Son tetik: {reason}")).size(11.5).color(ACCENT));
+            }
+            if let Some(err) = self.clip_engine.last_error() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(err).size(11.5).color(DANGER));
+            }
+            if !self.clip_status.is_empty() {
+                ui.add_space(4.0);
+                let c = if self.clip_status_is_err { DANGER } else { ACCENT };
+                ui.label(RichText::new(&self.clip_status).size(11.5).color(c));
+            }
+
+            ui.add_space(10.0);
+            field_label_with_hint(ui, "Kayit Klasoru (Tam Yol)", "Otomatik kaydedilir");
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.clip_output_text)
+                        .hint_text(r"ornek: D:\Videolar\Klipler")
+                        .margin(Margin::symmetric(10, 6))
+                        .desired_width(f32::INFINITY),
+                )
+                .changed()
+            {
+                let trimmed = self.clip_output_text.trim();
+                if !trimmed.is_empty() {
+                    self.clip_cfg.output_dir = PathBuf::from(trimmed);
+                    self.persist_session();
+                    cfg_changed = true;
+                }
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let half_w = (ui.available_width() - 8.0) * 0.5;
+                if secondary_button(ui, "Klasor Sec...", half_w).clicked() {
+                    if let Some(chosen) = pick_folder_dialog(self.clip_output_text.trim()) {
+                        self.clip_output_text = chosen.clone();
+                        self.clip_cfg.output_dir = PathBuf::from(&chosen);
+                        self.persist_session();
+                        cfg_changed = true;
+                    }
+                }
+                if secondary_button(ui, "Klasoru Ac", half_w).clicked() {
+                    let target = self.clip_output_text.trim();
+                    if !target.is_empty() {
+                        let _ = std::fs::create_dir_all(target);
+                        #[cfg(windows)]
+                        {
+                            let _ = std::process::Command::new("explorer").arg(target).spawn();
+                        }
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Global Kisayol").size(12.0).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("clip_hotkey_combo")
+                        .width(100.0)
+                        .selected_text(hotkey_label(self.clip_cfg.hotkey_vk))
+                        .show_ui(ui, |ui| {
+                            for &(label, vk) in HOTKEY_OPTIONS {
+                                if ui
+                                    .selectable_value(&mut self.clip_cfg.hotkey_vk, vk, label)
+                                    .clicked()
+                                {
+                                    cfg_changed = true;
+                                }
+                            }
+                        });
+                });
+            });
+
+            ui.add_space(8.0);
+            if labeled_slider_u32(
+                ui,
+                "Tampon Suresi",
+                format!("{} sn", self.clip_cfg.buffer_seconds),
+                &mut self.clip_cfg.buffer_seconds,
+                5..=60,
+            ) {
+                cfg_changed = true;
+            }
+            ui.add_space(6.0);
+            if labeled_slider_u32(
+                ui,
+                "Kare Hizi (FPS)",
+                format!("{} fps", self.clip_cfg.fps),
+                &mut self.clip_cfg.fps,
+                5..=30,
+            ) {
+                cfg_changed = true;
+            }
+            ui.add_space(6.0);
+            let mut scale_u32 = u32::from(self.clip_cfg.scale_percent);
+            if labeled_slider_u32(
+                ui,
+                "Cozunurluk Olcegi",
+                format!("{}%", scale_u32),
+                &mut scale_u32,
+                25..=100,
+            ) {
+                self.clip_cfg.scale_percent = scale_u32 as u8;
+                cfg_changed = true;
+            }
+            ui.add_space(6.0);
+            let mut q_u32 = u32::from(self.clip_cfg.jpeg_quality);
+            if labeled_slider_u32(ui, "JPEG Kalite", format!("{q_u32}"), &mut q_u32, 30..=95) {
+                self.clip_cfg.jpeg_quality = q_u32 as u8;
+                cfg_changed = true;
+            }
+
+            ui.add_space(8.0);
+            if ui
+                .checkbox(
+                    &mut self.auto_buffer_on_live,
+                    "Yayin aciksa buffer'i otomatik baslat",
+                )
+                .changed()
+            {
+                self.persist_session();
+            }
+            if ui
+                .checkbox(
+                    &mut self.clip_cfg.record_mic_audio,
+                    "Mikrofon sesini (.wav) kaydet",
+                )
+                .changed()
+            {
+                cfg_changed = true;
+            }
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "OTOMATIK TETIKLEYICILER");
+
+            ui.checkbox(
+                &mut self.clip_on_chat_command,
+                "Chate 'klip al' / '!klip' yazilinca klip al",
+            );
+            ui.add_space(4.0);
+            if ui
+                .checkbox(
+                    &mut self.clip_cfg.sound_trigger_enabled,
+                    "Yuksek seste otomatik klip al",
+                )
+                .changed()
+            {
+                cfg_changed = true;
+            }
+            if self.clip_cfg.sound_trigger_enabled {
+                ui.add_space(4.0);
+                if labeled_slider(
+                    ui,
+                    "Ses Esigi",
+                    format!("{:.2}", self.clip_cfg.sound_trigger_threshold),
+                    &mut self.clip_cfg.sound_trigger_threshold,
+                    0.1..=1.0,
+                    Some(0.05),
+                ) {
+                    cfg_changed = true;
+                }
+            }
+
+            ui.add_space(4.0);
+            if ui
+                .checkbox(
+                    &mut self.clip_cfg.laughter_trigger_enabled,
+                    "Kahkaha algilayinca klip al",
+                )
+                .changed()
+            {
+                cfg_changed = true;
+            }
+            if self.clip_cfg.laughter_trigger_enabled {
+                ui.add_space(4.0);
+                if labeled_slider(
+                    ui,
+                    "Kahkaha Hassasiyeti",
+                    format!("{:.2}", self.clip_cfg.laughter_threshold),
+                    &mut self.clip_cfg.laughter_threshold,
+                    0.05..=0.5,
+                    Some(0.01),
+                ) {
+                    cfg_changed = true;
+                }
+            }
+
+            ui.add_space(6.0);
+            let per_label = if self.clip_cfg.periodic_auto_clip_secs == 0 {
+                "Kapali".to_string()
+            } else {
+                format!("{} sn", self.clip_cfg.periodic_auto_clip_secs)
+            };
+            if labeled_slider_u32(
+                ui,
+                "Periyodik Klip",
+                per_label,
+                &mut self.clip_cfg.periodic_auto_clip_secs,
+                0..=300,
+            ) {
+                cfg_changed = true;
+            }
+
+            ui.add_space(8.0);
+            if ui
+                .checkbox(
+                    &mut self.clip_cfg.keyword_trigger_enabled,
+                    "Anahtar kelime soylenince klip al",
+                )
+                .changed()
+            {
+                cfg_changed = true;
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.clip_keyword_name)
+                        .hint_text("ornek: klip al")
+                        .margin(Margin::symmetric(8, 6))
+                        .desired_width(ui.available_width() - 128.0),
+                );
+                let enrolling = self.clip_engine.is_enrolling_keyword();
+                let label = if enrolling { "Dinleniyor..." } else { "Kaydet (1.4s)" };
+                if ui
+                    .add_enabled(
+                        !enrolling,
+                        egui::Button::new(RichText::new(label).size(12.0).color(TEXT))
+                            .fill(INPUT_BG)
+                            .stroke(Stroke::new(1.0, BORDER_STRONG))
+                            .corner_radius(CornerRadius::same(7))
+                            .min_size(Vec2::new(118.0, 28.0)),
+                    )
+                    .clicked()
+                {
+                    let name = self.clip_keyword_name.trim().to_string();
+                    if let Err(err) = self.clip_engine.enroll_keyword_async(name) {
+                        self.clip_status = err.to_string();
+                        self.clip_status_is_err = true;
+                    } else {
+                        self.clip_keyword_name.clear();
+                    }
+                }
+            });
+            for kw in self.clip_engine.keywords() {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&kw.name).size(12.0).color(ACCENT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Sil").clicked() {
+                            self.clip_engine.remove_keyword(&kw.name);
+                        }
+                    });
+                });
+            }
+        });
+
+        if cfg_changed {
+            self.clip_engine.update_config(self.clip_cfg.clone());
+        }
+    }
+
+    fn render_clipper_main(&mut self, ui: &mut egui::Ui) {
+        let clips = self.clip_engine.saved_clips();
+        let mut delete_idx: Option<usize> = None;
+
+        ui.horizontal(|ui| {
+            section_title(ui, "KAYDEDILEN KLIPLER");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{} klip", clips.len()))
+                        .size(11.0)
+                        .color(MUTED),
+                );
+            });
+        });
+
+        egui::ScrollArea::vertical()
+            .id_salt("clip_main_list_scroll")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
+                if clips.is_empty() {
+                    empty_state(
+                        ui,
+                        "Henuz klip kaydedilmedi",
+                        &format!(
+                            "Sol panelden 'Buffer Baslat'a bas. Ardindan {} tusuna basabilir, 'Anlik Klip Al' diyebilir veya chate 'klip al' yazabilirsin.",
+                            hotkey_label(self.clip_cfg.hotkey_vk)
+                        ),
+                    );
+                }
+                for (idx, clip) in clips.iter().enumerate() {
+                    egui::Frame::NONE
+                        .fill(CARD)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(CornerRadius::same(11))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&clip.game_title)
+                                        .strong()
+                                        .size(14.0)
+                                        .color(ACCENT),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(&clip.created_at)
+                                                .size(11.5)
+                                                .color(MUTED),
+                                        );
+                                    },
+                                );
+                            });
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} kare  |  {:.2} MB  |  {}",
+                                    clip.frames,
+                                    clip.size_bytes as f64 / 1_048_576.0,
+                                    clip.reason
+                                ))
+                                .size(12.0)
+                                .color(MUTED),
+                            );
+                            ui.add_space(3.0);
+                            ui.label(
+                                RichText::new(clip.path.to_string_lossy().as_ref())
+                                    .size(11.0)
+                                    .color(TEXT),
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if secondary_button(ui, "Ac", 62.0).clicked() {
+                                    #[cfg(windows)]
+                                    {
+                                        let _ = std::process::Command::new("cmd")
+                                            .args([
+                                                "/C",
+                                                "start",
+                                                "",
+                                                &clip.path.to_string_lossy(),
+                                            ])
+                                            .spawn();
+                                    }
+                                }
+                                if secondary_button(ui, "Klasor", 72.0).clicked() {
+                                    #[cfg(windows)]
+                                    {
+                                        let _ = std::process::Command::new("explorer")
+                                            .arg(format!(
+                                                "/select,{}",
+                                                clip.path.to_string_lossy()
+                                            ))
+                                            .spawn();
+                                    }
+                                }
+                                if primary_button(ui, "9:16 MP4", 94.0).clicked() {
+                                    let avi = clip.path.clone();
+                                    let wav = clip.audio_path.clone();
+                                    self.clip_status = "9:16 Shorts MP4 uretiliyor...".to_string();
+                                    self.clip_status_is_err = false;
+                                    let cmd_tx = self.cmd_tx.clone();
+                                    std::thread::spawn(move || {
+                                        let msg = match export_vertical_short(&avi, wav.as_deref()) {
+                                            Ok(out) => OverlayEvent::new(
+                                                "alert",
+                                                format!("9:16 hazir: {}", out.display()),
+                                            ),
+                                            Err(err) => OverlayEvent::new(
+                                                "alert",
+                                                format!("9:16 hata: {err}"),
+                                            ),
+                                        };
+                                        let _ = cmd_tx.send(BackendCmd::OverlayAlert(msg));
+                                    });
+                                }
+                                if danger_button(ui, "Sil", 62.0).clicked() {
+                                    delete_idx = Some(idx);
+                                }
+                            });
+                        });
+                    ui.add_space(8.0);
+                }
+            });
+
+        if let Some(idx) = delete_idx {
+            self.clip_engine.delete_clip(idx);
+        }
+    }
+
+    fn render_growth_sidebar(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "OBS CANLI OVERLAY");
+            ui.label(
+                RichText::new(format!("Tarayici Kaynagi: http://127.0.0.1:{}", self.overlay_port))
+                    .size(12.0)
+                    .color(ACCENT),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let half_w = (ui.available_width() - 8.0) * 0.5;
+                if self.overlay_running {
+                    if danger_button(ui, "Overlay Durdur", half_w).clicked() {
+                        let _ = self.cmd_tx.send(BackendCmd::StopOverlay);
+                    }
+                } else if primary_button(ui, "Overlay Baslat", half_w).clicked() {
+                    let _ = self.cmd_tx.send(BackendCmd::StartOverlay(self.overlay_port));
+                }
+                if secondary_button(ui, "Test Bildirim", half_w).clicked() {
+                    let _ = self.cmd_tx.send(BackendCmd::OverlayAlert(OverlayEvent::new(
+                        "alert",
+                        "OBS Overlay baglantisi calisiyor!",
+                    )));
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new(&self.overlay_status).size(11.5).color(MUTED));
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "ETKILESIM VE KORUMA");
+            if ui
+                .checkbox(
+                    &mut self.hype_enabled,
+                    "Chat Hype (W/L/HAHA/OHA) ile otomatik klip",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if self.hype_enabled {
+                ui.add_space(4.0);
+                if labeled_slider_u32(
+                    ui,
+                    "Hype Esigi (10 sn)",
+                    format!("{}", self.hype_threshold),
+                    &mut self.hype_threshold,
+                    3..=25,
+                ) {
+                    changed = true;
+                }
+            }
+            ui.add_space(6.0);
+            if ui
+                .checkbox(
+                    &mut self.greeter_enabled,
+                    "Yeni izleyiciye 'Hos geldin!' de (1 kez)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut self.minigames_enabled,
+                    "Mini oyunlar (!zar !duello !8ball !anket)",
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add_space(6.0);
+            if labeled_slider(
+                ui,
+                "Abone / Mod Hiz Carpani",
+                format!("{:.2}x", self.vip_speed_mult),
+                &mut self.vip_speed_mult,
+                0.8..=1.5,
+                Some(0.05),
+            ) {
+                changed = true;
+            }
+            ui.add_space(8.0);
+            field_label_with_hint(ui, "Yasakli Kelimeler", "Virgulle ayir");
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.banned_words_csv)
+                        .hint_text("ornek: reklam, spam")
+                        .margin(Margin::symmetric(8, 6))
+                        .desired_width(f32::INFINITY),
+                )
+                .changed()
+            {
+                changed = true;
+                self.persist_session();
+            }
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "SOUNDBOARD (.WAV)");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_sound_path)
+                        .hint_text(r"C:\sesler\alkis.wav")
+                        .margin(Margin::symmetric(8, 6))
+                        .desired_width(ui.available_width() - 78.0),
+                );
+                if secondary_button(ui, "Ekle", 70.0).clicked() {
+                    let p = self.new_sound_path.trim().to_string();
+                    if !p.is_empty() && !self.soundboard_paths.contains(&p) {
+                        self.soundboard_paths.push(p);
+                        self.new_sound_path.clear();
+                        self.persist_session();
+                    }
+                }
+            });
+            let mut remove_idx = None;
+            for (idx, sp) in self.soundboard_paths.iter().enumerate() {
+                ui.add_space(4.0);
+                let name = PathBuf::from(sp)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(sp)
+                    .to_string();
+                ui.horizontal(|ui| {
+                    if primary_button(ui, &name, 160.0).clicked() {
+                        let dev = self.selected_device_idx.map(|i| i.to_string());
+                        play_wav_async(PathBuf::from(sp), dev);
+                    }
+                    if danger_button(ui, "Sil", 54.0).clicked() {
+                        remove_idx = Some(idx);
+                    }
+                });
+            }
+            if let Some(i) = remove_idx {
+                self.soundboard_paths.remove(i);
+                self.persist_session();
+            }
+        });
+
+        changed
+    }
+
+    fn render_growth_main(&mut self, ui: &mut egui::Ui) {
+        let (total_msgs, clips_saved, peak, top_chatters) = {
+            let st = self.stats.lock().unwrap();
+            (
+                st.total_messages,
+                st.clips_saved,
+                st.peak_minute(),
+                st.top_chatters(5),
+            )
+        };
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "YAYIN ISTATISTIKLERI");
+            ui.horizontal(|ui| {
+                mini_stat(ui, "MESAJ", &total_msgs.to_string());
+                ui.add_space(8.0);
+                mini_stat(ui, "KLIP", &clips_saved.to_string());
+                ui.add_space(8.0);
+                let peak_label = peak
+                    .map(|(m, c)| format!("{m} ({c})"))
+                    .unwrap_or_else(|| "-".to_string());
+                mini_stat(ui, "PEAK DK", &peak_label);
+            });
+            if !top_chatters.is_empty() {
+                ui.add_space(10.0);
+                let top_line = top_chatters
+                    .iter()
+                    .map(|(u, c)| format!("{u} ({c})"))
+                    .collect::<Vec<_>>()
+                    .join("  •  ");
+                ui.label(RichText::new(format!("En aktif: {top_line}")).size(12.5).color(TEXT));
+            }
+        });
+
+        ui.add_space(12.0);
+
+        if let Some(ref poll) = self.active_poll {
+            card_frame().show(ui, |ui| {
+                section_title(
+                    ui,
+                    if poll.active {
+                        "AKTIF ANKET"
+                    } else {
+                        "SON ANKET"
+                    },
+                );
+                ui.label(RichText::new(&poll.question).strong().size(14.0).color(TEXT));
+                ui.add_space(6.0);
+                let total = poll.total_votes().max(1) as f32;
+                for (i, (opt, &votes)) in poll.options.iter().zip(poll.votes.iter()).enumerate() {
+                    let pct = (votes as f32 / total) * 100.0;
+                    ui.label(
+                        RichText::new(format!("!oy {}  —  {} ({votes} oy, {pct:.0}%)", i + 1, opt))
+                            .size(12.5)
+                            .color(ACCENT),
+                    );
+                }
+            });
+            ui.add_space(12.0);
+        }
+
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                section_title(ui, "YAYIN OZETI, BASLIK VE HASHTAG URETICI");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if primary_button(ui, "Ozet Olustur", 120.0).clicked() {
+                        let summary = self.stats.lock().unwrap().generate_summary(&self.channel);
+                        self.summary_text = summary;
+                    }
+                    if !self.summary_text.is_empty()
+                        && secondary_button(ui, "Dosyaya Kaydet", 124.0).clicked()
+                    {
+                        let out_dir = PathBuf::from(self.clip_output_text.trim());
+                        let _ = std::fs::create_dir_all(&out_dir);
+                        let path = out_dir.join(format!(
+                            "yayin_ozeti_{}.txt",
+                            chrono::Local::now().format("%Y%m%d_%H%M%S")
+                        ));
+                        let _ = std::fs::write(&path, &self.summary_text);
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            if self.summary_text.is_empty() {
+                ui.label(
+                    RichText::new(
+                        "Yayin sonunda 'Ozet Olustur'a basarak en yogun dakikalari, aktif izleyicileri ve hazir TikTok/YouTube baslik + hashtag onerilerini cikarabilirsin.",
+                    )
+                    .size(12.5)
+                    .color(MUTED),
+                );
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("summary_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.summary_text)
+                                .desired_rows(12)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+            }
+        });
+    }
+}
+
+fn apply_dark_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.window_fill = BG;
+    visuals.panel_fill = BG;
+    visuals.extreme_bg_color = INPUT_BG;
+    visuals.faint_bg_color = CARD;
+
+    visuals.widgets.noninteractive.bg_fill = CARD;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(7);
+
+    visuals.widgets.inactive.bg_fill = INPUT_BG;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.5, TEXT);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(7);
+
+    visuals.widgets.hovered.bg_fill = HOVER_BG;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT.linear_multiply(0.7));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, TEXT);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(7);
+
+    visuals.widgets.active.bg_fill = ACCENT_DIM;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5, ACCENT);
+    visuals.widgets.active.fg_stroke = Stroke::new(2.0, ACCENT);
+    visuals.widgets.active.corner_radius = CornerRadius::same(7);
+
+    visuals.selection.bg_fill = ACCENT_DIM;
+    visuals.selection.stroke = Stroke::new(1.5, ACCENT);
+
+    ctx.set_visuals(visuals);
+}
+
+fn card_frame() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(11))
+        .inner_margin(Margin::symmetric(12, 11))
+}
+
+fn section_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(11.0).strong().color(MUTED));
+    ui.add_space(5.0);
+}
+
+fn field_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(MUTED));
+    ui.add_space(4.0);
+}
+
+fn field_label_with_hint(ui: &mut egui::Ui, text: &str, hint: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(text).size(12.0).color(MUTED));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(hint).size(10.5).color(MUTED));
+        });
+    });
+    ui.add_space(4.0);
+}
+
+fn labeled_slider(
+    ui: &mut egui::Ui,
+    label: &str,
+    value_text: String,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: Option<f64>,
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(12.0).color(MUTED));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(value_text).size(12.0).strong().color(ACCENT));
+        });
+    });
+    let mut slider = egui::Slider::new(value, range).show_value(false);
+    if let Some(s) = step {
+        slider = slider.step_by(s);
+    }
+    ui.spacing_mut().slider_width = ui.available_width();
+    ui.add(slider).changed()
+}
+
+fn labeled_slider_u32(
+    ui: &mut egui::Ui,
+    label: &str,
+    value_text: String,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(12.0).color(MUTED));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(value_text).size(12.0).strong().color(ACCENT));
+        });
+    });
+    ui.spacing_mut().slider_width = ui.available_width();
+    ui.add(egui::Slider::new(value, range).show_value(false))
+        .changed()
+}
+
+fn mini_stat(ui: &mut egui::Ui, label: &str, value: &str) {
+    let w = (ui.available_width() - 12.0).max(60.0) / 3.0;
+    egui::Frame::NONE
+        .fill(INPUT_BG)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_min_width(w - 16.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(label).size(9.5).strong().color(MUTED));
+                ui.label(RichText::new(value).size(12.0).strong().color(TEXT));
+            });
+        });
+}
+
+fn empty_state(ui: &mut egui::Ui, title: &str, body: &str) {
+    ui.add_space(48.0);
+    ui.vertical_centered(|ui| {
+        egui::Frame::NONE
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(28, 24))
+            .show(ui, |ui| {
+                ui.set_max_width(420.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(body).size(12.5).color(MUTED));
+                });
+            });
+    });
+}
+
+fn status_pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
+    egui::Frame::NONE
+        .fill(bg)
+        .stroke(Stroke::new(1.0, fg.linear_multiply(0.38)))
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(11, 5))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.0).strong().color(fg));
+        });
+}
+
+fn tab_button(ui: &mut egui::Ui, label: &str, active: bool, rec: bool) -> egui::Response {
+    let (fill, fg) = if active {
+        (ACCENT_DIM, ACCENT)
+    } else if rec {
+        (DANGER_DIM, DANGER)
+    } else {
+        (Color32::TRANSPARENT, MUTED)
+    };
+    let stroke = if active {
+        Stroke::new(1.0, ACCENT.linear_multiply(0.5))
+    } else {
+        Stroke::NONE
+    };
+    ui.add(
+        egui::Button::new(RichText::new(label).size(12.5).strong().color(fg))
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(CornerRadius::same(7))
+            .min_size(Vec2::new(98.0, 28.0)),
+    )
+}
+
+fn primary_button(ui: &mut egui::Ui, text: &str, min_w: f32) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).size(12.5).strong().color(ACCENT_DARK))
+            .fill(ACCENT)
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(min_w, 33.0)),
+    )
+}
+
+fn secondary_button(ui: &mut egui::Ui, text: &str, min_w: f32) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).size(12.5).strong().color(TEXT))
+            .fill(INPUT_BG)
+            .stroke(Stroke::new(1.0, BORDER_STRONG))
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(min_w, 33.0)),
+    )
+}
+
+fn danger_button(ui: &mut egui::Ui, text: &str, min_w: f32) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).size(12.5).strong().color(DANGER))
+            .fill(DANGER_DIM)
+            .stroke(Stroke::new(1.0, DANGER.linear_multiply(0.45)))
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(min_w, 33.0)),
+    )
+}
+
+async fn run_backend(
+    cfg: AppConfig,
+    live_settings: Arc<Mutex<LiveSettings>>,
+    stats: Arc<Mutex<StreamStats>>,
+    mut cmd_rx: mpsc::UnboundedReceiver<BackendCmd>,
+    ui_tx: std::sync::mpsc::Sender<UiMsg>,
+    ctx: egui::Context,
+) {
+    let send_ui = |msg: UiMsg| {
+        let _ = ui_tx.send(msg);
+        ctx.request_repaint();
+    };
+
+    let (tts_tx, mut tts_rx) = mpsc::channel::<TtsJob>(cfg.max_queue_size);
+    let (overlay_tx, _) = broadcast::channel::<OverlayEvent>(64);
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+
+    let model_dir = cfg.model_dir.clone();
+    let fp16 = cfg.fp16;
+    let worker_settings = Arc::clone(&live_settings);
+    let worker_cancel = Arc::clone(&cancel_flag);
+    let worker_overlay = overlay_tx.clone();
+    let worker_ui = ui_tx.clone();
+    let worker_ctx = ctx.clone();
+
+    tokio::spawn(async move {
+        let emit = |msg: UiMsg| {
+            let _ = worker_ui.send(msg);
+            worker_ctx.request_repaint();
+        };
+        emit(UiMsg::ModelStatus("Model indiriliyor...".to_string(), false));
+        if let Err(err) = ensure_models_downloaded(&model_dir, fp16).await {
+            error!("Model download failed: {err:#}");
+            emit(UiMsg::ModelStatus("Model hatasi".to_string(), false));
+            emit(UiMsg::Feed(FeedEntry {
+                kind: FeedKind::Error,
+                user: "Hata".to_string(),
+                text: format!("Model indirilemedi: {err:#}"),
+                tag: "hata",
+            }));
+            return;
+        }
+
+        let _ = std::thread::Builder::new()
+            .name("ema-tts-gui-worker".to_string())
+            .spawn(move || {
+                let emit = |msg: UiMsg| {
+                    let _ = worker_ui.send(msg);
+                    worker_ctx.request_repaint();
+                };
+                let mut engine = match EmaEngine::load(&model_dir) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        error!("EMA load failed: {err:#}");
+                        emit(UiMsg::ModelStatus("Model yuklenemedi".to_string(), false));
+                        return;
+                    }
+                };
+                emit(UiMsg::ModelStatus("EMA Lightning modeli hazir.".to_string(), true));
+
+                let mut active_device: Option<String> = None;
+                let mut player: Option<AudioPlayer> = None;
+                let mut seed = 0u32;
+                let rate = engine.sample_rate();
+
+                while let Some(job) = tts_rx.blocking_recv() {
+                    let (base_speed, want_device, muted) = {
+                        let s = worker_settings.lock().unwrap();
+                        (s.speed, s.device.clone(), s.muted)
+                    };
+                    if muted {
+                        continue;
+                    }
+                    let eff_speed = (base_speed * job.speed_mult).clamp(0.25, 4.0);
+                    if player.is_none() || active_device != want_device {
+                        match AudioPlayer::open(want_device.as_deref()) {
+                            Ok(p) => {
+                                active_device = want_device;
+                                player = Some(p);
+                            }
+                            Err(err) => {
+                                emit(UiMsg::Feed(FeedEntry {
+                                    kind: FeedKind::Error,
+                                    user: "Ses".to_string(),
+                                    text: format!("Cihaz acilamadi: {err:#}"),
+                                    tag: "hata",
+                                }));
+                                continue;
+                            }
+                        }
+                    }
+
+                    worker_cancel.store(false, Ordering::Relaxed);
+                    emit(UiMsg::Speaking(job.text.clone()));
+                    let _ = worker_overlay.send(OverlayEvent::new("tts", job.text.clone()));
+                    if let Some(ref p) = player {
+                        if let Err(err) = engine.synthesize_stream(
+                            &job.text,
+                            eff_speed,
+                            seed,
+                            &worker_cancel,
+                            |chunk| {
+                                p.push_mono(chunk, rate);
+                            },
+                        ) {
+                            warn!("Synthesis failed: {err:#}");
+                            emit(UiMsg::Feed(FeedEntry {
+                                kind: FeedKind::Error,
+                                user: "TTS".to_string(),
+                                text: format!("Ses uretilemedi: {err:#}"),
+                                tag: "hata",
+                            }));
+                        }
+                        p.wait_until_drained(&worker_cancel);
+                    }
+                    emit(UiMsg::Idle);
+                    let _ = worker_overlay.send(OverlayEvent::new("idle", ""));
+                    seed = seed.wrapping_add(1);
+                }
+            });
+    });
+
+    let mut ws_shutdown: Option<watch::Sender<bool>> = None;
+    let mut ws_task: Option<JoinHandle<()>> = None;
+    let mut chat_task: Option<JoinHandle<()>> = None;
+    let mut overlay_shutdown: Option<watch::Sender<bool>> = None;
+
+    let stop_connection = |ws_shutdown: &mut Option<watch::Sender<bool>>,
+                           ws_task: &mut Option<JoinHandle<()>>,
+                           chat_task: &mut Option<JoinHandle<()>>| {
+        if let Some(tx) = ws_shutdown.take() {
+            let _ = tx.send(true);
+        }
+        if let Some(t) = ws_task.take() {
+            t.abort();
+        }
+        if let Some(t) = chat_task.take() {
+            t.abort();
+        }
+    };
+
+    while let Some(cmd) = cmd_rx.recv().await {
+        match cmd {
+            BackendCmd::Connect {
+                channel,
+                chatroom_id,
+            } => {
+                let slug = channel.trim().trim_start_matches('@').to_lowercase();
+                let room_id = match chatroom_id {
+                    Some(id) if id > 0 => id,
+                    _ => {
+                        if slug.is_empty() {
+                            send_ui(UiMsg::ConnError(
+                                "Kanal adi veya Chatroom ID gerekli.".to_string(),
+                            ));
+                            continue;
+                        }
+                        match fetch_chatroom_id(&slug).await {
+                            Ok(id) => id,
+                            Err(err) => {
+                                send_ui(UiMsg::ConnError(format!("{err:#}")));
+                                continue;
+                            }
+                        }
+                    }
+                };
+
+                stop_connection(&mut ws_shutdown, &mut ws_task, &mut chat_task);
+
+                let (chat_tx, mut chat_rx) = mpsc::channel::<KickEvent>(128);
+                let (shutdown_tx, shutdown_rx) = watch::channel(false);
+                let ws_url = cfg.ws_url.clone();
+
+                ws_task = Some(tokio::spawn(async move {
+                    listen_forever(room_id, &ws_url, chat_tx, shutdown_rx).await;
+                }));
+                ws_shutdown = Some(shutdown_tx);
+
+                let skip_cmd = cfg.skip_command_normalized();
+                let ignored_users = cfg.ignored_users_set();
+                let ignore_prefixes = cfg.ignore_prefixes_vec();
+                let max_chars = cfg.max_chars;
+                let cooldown = cfg.user_cooldown_seconds;
+                let settings_ref = Arc::clone(&live_settings);
+                let stats_ref = Arc::clone(&stats);
+                let tts_ref = tts_tx.clone();
+                let overlay_ref = overlay_tx.clone();
+                let cancel_ref = Arc::clone(&cancel_flag);
+                let chat_ui = ui_tx.clone();
+                let chat_ctx = ctx.clone();
+
+                chat_task = Some(tokio::spawn(async move {
+                    let deleted_ids = Arc::new(Mutex::new(HashSet::<String>::new()));
+                    let clear_epoch = Arc::new(AtomicU64::new(0));
+                    let mut last_read_user = settings_ref.lock().unwrap().read_username;
+                    let mut msg_filter = MessageFilter::new(
+                        last_read_user,
+                        max_chars,
+                        cooldown,
+                        ignored_users.clone(),
+                        ignore_prefixes.clone(),
+                    );
+                    let mut hype = HypeDetector::new(10, 8, 20);
+                    let mut greeter = FirstTimeGreeter::new(10);
+                    let mut minigames = MiniGames::new();
+
+                    let emit = |msg: UiMsg| {
+                        let _ = chat_ui.send(msg);
+                        chat_ctx.request_repaint();
+                    };
+
+                    while let Some(ev) = chat_rx.recv().await {
+                        match ev {
+                            KickEvent::StreamLive(live) => {
+                                emit(UiMsg::StreamLive(live));
+                            }
+                            KickEvent::MessageDeleted { message_id } => {
+                                deleted_ids.lock().unwrap().insert(message_id);
+                            }
+                            KickEvent::ChatroomClear => {
+                                clear_epoch.fetch_add(1, Ordering::Relaxed);
+                                cancel_ref.store(true, Ordering::Relaxed);
+                                emit(UiMsg::Feed(FeedEntry {
+                                    kind: FeedKind::System,
+                                    user: "Sistem".to_string(),
+                                    text: "Sohbet temizlendi, bekleyen mesajlar iptal edildi."
+                                        .to_string(),
+                                    tag: "bilgi",
+                                }));
+                            }
+                            KickEvent::Chat(msg) => {
+                                stats_ref
+                                    .lock()
+                                    .unwrap()
+                                    .record_message(&msg.username, &msg.content);
+
+                                let (
+                                    current_read_user,
+                                    delay,
+                                    vip_mult,
+                                    greeter_on,
+                                    games_on,
+                                    hype_on,
+                                    hype_thresh,
+                                    banned_csv,
+                                ) = {
+                                    let s = settings_ref.lock().unwrap();
+                                    (
+                                        s.read_username,
+                                        s.delay_seconds,
+                                        s.vip_speed_mult,
+                                        s.greeter_enabled,
+                                        s.minigames_enabled,
+                                        s.hype_enabled,
+                                        s.hype_threshold,
+                                        s.banned_words_csv.clone(),
+                                    )
+                                };
+
+                                if hype_on {
+                                    hype.set_min_messages(hype_thresh);
+                                    if let Some(reason) =
+                                        hype.push_message(&msg.content, Instant::now())
+                                    {
+                                        emit(UiMsg::ChatClipTrigger {
+                                            user: msg.username.clone(),
+                                            reason,
+                                        });
+                                    }
+                                }
+
+                                if current_read_user != last_read_user {
+                                    last_read_user = current_read_user;
+                                    msg_filter = MessageFilter::new(
+                                        last_read_user,
+                                        max_chars,
+                                        cooldown,
+                                        ignored_users.clone(),
+                                        ignore_prefixes.clone(),
+                                    );
+                                }
+
+                                let banned = BannedWordFilter::from_csv(&banned_csv);
+                                if banned.is_blocked(&msg.content) {
+                                    emit(UiMsg::Feed(FeedEntry {
+                                        kind: FeedKind::Filtered,
+                                        user: msg.username,
+                                        text: msg.content,
+                                        tag: "yasakli",
+                                    }));
+                                    continue;
+                                }
+
+                                if let Some(ref cmd) = skip_cmd {
+                                    if msg.is_privileged
+                                        && msg.content.trim().to_lowercase() == *cmd
+                                    {
+                                        cancel_ref.store(true, Ordering::Relaxed);
+                                        emit(UiMsg::Feed(FeedEntry {
+                                            kind: FeedKind::System,
+                                            user: msg.username,
+                                            text: "Atlama komutu gonderildi.".to_string(),
+                                            tag: "skip",
+                                        }));
+                                        continue;
+                                    }
+                                }
+
+                                {
+                                    let lowered = msg.content.trim().to_lowercase();
+                                    if lowered == "klip al" || lowered == "!klip" {
+                                        emit(UiMsg::ChatClipTrigger {
+                                            user: msg.username.clone(),
+                                            reason: format!("Chat: {}", msg.username),
+                                        });
+                                    }
+                                }
+
+                                if games_on {
+                                    if let Some(announce) = minigames.handle_command(
+                                        &msg.username,
+                                        &msg.content,
+                                        msg.is_privileged,
+                                    ) {
+                                        emit(UiMsg::PollUpdated(minigames.poll.clone()));
+                                        let _ = overlay_ref
+                                            .send(OverlayEvent::new("poll", announce.clone()));
+                                        let _ = tts_ref.try_send(TtsJob {
+                                            text: announce.clone(),
+                                            speed_mult: 1.0,
+                                        });
+                                        emit(UiMsg::Feed(FeedEntry {
+                                            kind: FeedKind::System,
+                                            user: "Oyun".to_string(),
+                                            text: announce,
+                                            tag: "komut",
+                                        }));
+                                        continue;
+                                    }
+                                    if msg.content.trim().to_lowercase().starts_with("!oy") {
+                                        emit(UiMsg::PollUpdated(minigames.poll.clone()));
+                                    }
+                                }
+
+                                if greeter_on {
+                                    if let Some(greet) =
+                                        greeter.maybe_greet(&msg.username, Instant::now())
+                                    {
+                                        let _ = tts_ref.try_send(TtsJob {
+                                            text: greet,
+                                            speed_mult: 1.0,
+                                        });
+                                    }
+                                }
+
+                                let speed_mult = if msg.is_privileged || msg.is_subscriber {
+                                    vip_mult
+                                } else {
+                                    1.0
+                                };
+
+                                if let Some(spoken) =
+                                    msg_filter.process(&msg.username, &msg.content)
+                                {
+                                    if delay <= 0.0 {
+                                        emit(UiMsg::Feed(FeedEntry {
+                                            kind: FeedKind::Chat,
+                                            user: msg.username,
+                                            text: msg.content,
+                                            tag: "okunacak",
+                                        }));
+                                        let _ = tts_ref.try_send(TtsJob {
+                                            text: spoken,
+                                            speed_mult,
+                                        });
+                                    } else {
+                                        let deleted_ids = Arc::clone(&deleted_ids);
+                                        let clear_epoch = Arc::clone(&clear_epoch);
+                                        let epoch = clear_epoch.load(Ordering::Relaxed);
+                                        let msg_id = msg.id.clone();
+                                        let user = msg.username.clone();
+                                        let raw_content = msg.content.clone();
+                                        let tts_ref = tts_ref.clone();
+                                        let chat_ui = chat_ui.clone();
+                                        let chat_ctx = chat_ctx.clone();
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(Duration::from_secs_f64(delay))
+                                                .await;
+                                            let send = |m: UiMsg| {
+                                                let _ = chat_ui.send(m);
+                                                chat_ctx.request_repaint();
+                                            };
+                                            if clear_epoch.load(Ordering::Relaxed) != epoch {
+                                                send(UiMsg::Feed(FeedEntry {
+                                                    kind: FeedKind::Deleted,
+                                                    user,
+                                                    text: raw_content,
+                                                    tag: "silindi",
+                                                }));
+                                                return;
+                                            }
+                                            if let Some(id) = msg_id {
+                                                if deleted_ids.lock().unwrap().remove(&id) {
+                                                    send(UiMsg::Feed(FeedEntry {
+                                                        kind: FeedKind::Deleted,
+                                                        user,
+                                                        text: raw_content,
+                                                        tag: "silindi",
+                                                    }));
+                                                    return;
+                                                }
+                                            }
+                                            send(UiMsg::Feed(FeedEntry {
+                                                kind: FeedKind::Chat,
+                                                user,
+                                                text: raw_content,
+                                                tag: "okunacak",
+                                            }));
+                                            let _ = tts_ref.try_send(TtsJob {
+                                                text: spoken,
+                                                speed_mult,
+                                            });
+                                        });
+                                    }
+                                } else {
+                                    emit(UiMsg::Feed(FeedEntry {
+                                        kind: FeedKind::Filtered,
+                                        user: msg.username,
+                                        text: msg.content,
+                                        tag: "filtrelendi",
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }));
+
+                info!("GUI connected to Kick chatroom {room_id}");
+                send_ui(UiMsg::KickConnected(room_id));
+                let live_ui = ui_tx.clone();
+                let live_ctx = ctx.clone();
+                let live_slug = slug.clone();
+                tokio::spawn(async move {
+                    if let Ok(true) = fetch_is_live(&live_slug).await {
+                        let _ = live_ui.send(UiMsg::StreamLive(true));
+                        live_ctx.request_repaint();
+                    }
+                });
+                send_ui(UiMsg::Feed(FeedEntry {
+                    kind: FeedKind::System,
+                    user: "Sistem".to_string(),
+                    text: format!("Kick baglantisi baslatildi (chatroom #{room_id})."),
+                    tag: "bilgi",
+                }));
+            }
+            BackendCmd::Disconnect => {
+                stop_connection(&mut ws_shutdown, &mut ws_task, &mut chat_task);
+                send_ui(UiMsg::KickDisconnected);
+                send_ui(UiMsg::Feed(FeedEntry {
+                    kind: FeedKind::System,
+                    user: "Sistem".to_string(),
+                    text: "Kick baglantisi kesildi.".to_string(),
+                    tag: "bilgi",
+                }));
+            }
+            BackendCmd::Speak(job) => {
+                let _ = tts_tx.try_send(job);
+            }
+            BackendCmd::Skip => {
+                cancel_flag.store(true, Ordering::Relaxed);
+                send_ui(UiMsg::Idle);
+                let _ = overlay_tx.send(OverlayEvent::new("idle", ""));
+            }
+            BackendCmd::StartOverlay(port) => {
+                if let Some(tx) = overlay_shutdown.take() {
+                    let _ = tx.send(true);
+                }
+                let (tx, rx) = watch::channel(false);
+                overlay_shutdown = Some(tx);
+                let o_tx = overlay_tx.clone();
+                let o_ui = ui_tx.clone();
+                let o_ctx = ctx.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = run_overlay_server(port, o_tx, rx).await {
+                        let _ = o_ui.send(UiMsg::OverlayStatus(false, format!("Hata: {err}")));
+                        o_ctx.request_repaint();
+                    }
+                });
+                send_ui(UiMsg::OverlayStatus(
+                    true,
+                    format!("Calisiyor: http://127.0.0.1:{port}"),
+                ));
+            }
+            BackendCmd::StopOverlay => {
+                if let Some(tx) = overlay_shutdown.take() {
+                    let _ = tx.send(true);
+                }
+                send_ui(UiMsg::OverlayStatus(false, "Kapali".to_string()));
+            }
+            BackendCmd::OverlayAlert(ev) => {
+                let is_err = ev.text.starts_with("9:16 hata:");
+                if ev.text.starts_with("9:16 ") {
+                    send_ui(UiMsg::ExportStatus(ev.text.clone(), is_err));
+                }
+                let _ = overlay_tx.send(ev);
+            }
+        }
+    }
+
+    stop_connection(&mut ws_shutdown, &mut ws_task, &mut chat_task);
+    if let Some(tx) = overlay_shutdown.take() {
+        let _ = tx.send(true);
+    }
+}
+
+pub fn run_gui(cfg: AppConfig) -> Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("KickHelper")
+            .with_inner_size([1120.0, 760.0])
+            .with_min_inner_size([860.0, 520.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "KickHelper",
+        options,
+        Box::new(move |cc| Ok(Box::new(KickTtsApp::new(cc, cfg)))),
+    )
+    .map_err(|e| anyhow::anyhow!("failed to run native GUI: {e}"))?;
+    Ok(())
+}

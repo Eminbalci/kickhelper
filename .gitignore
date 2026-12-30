@@ -1,0 +1,5 @@
+/target/
+/models/
+/clips/
+last_session.json
+.env
