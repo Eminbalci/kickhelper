@@ -138,8 +138,14 @@ impl AudioPlayer {
 }
 
 /// Plays a `.wav` (native via `hound`) or `.mp3`/`.ogg`/`.flac`/`.m4a`/`.opus`
-/// (decoded via `ffmpeg`) sound effect on a background thread.
-pub fn play_audio_async(path: std::path::PathBuf, device_selector: Option<String>) {
+/// (decoded via `ffmpeg`) sound effect on a background thread with volume gain and stop flag.
+pub fn play_audio_async(
+    path: std::path::PathBuf,
+    device_selector: Option<String>,
+    volume: f32,
+    cancel: std::sync::Arc<AtomicBool>,
+) {
+    cancel.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let ext = path
             .extension()
@@ -147,7 +153,7 @@ pub fn play_audio_async(path: std::path::PathBuf, device_selector: Option<String
             .map(|s| s.to_lowercase())
             .unwrap_or_default();
 
-        let (mono, src_rate) = if ext == "wav" {
+        let (mut mono, src_rate) = if ext == "wav" {
             let Ok(mut reader) = hound::WavReader::open(&path) else {
                 return;
             };
@@ -198,14 +204,17 @@ pub fn play_audio_async(path: std::path::PathBuf, device_selector: Option<String
             (mono, 48_000u32)
         };
 
-        if mono.is_empty() {
+        if mono.is_empty() || cancel.load(Ordering::Relaxed) {
             return;
+        }
+        let gain = volume.clamp(0.0, 2.0);
+        for s in &mut mono {
+            *s = (*s * gain).clamp(-1.0, 1.0);
         }
         let Ok(player) = AudioPlayer::open(device_selector.as_deref()) else {
             return;
         };
         player.push_mono(&mono, src_rate);
-        let cancel = AtomicBool::new(false);
         player.wait_until_drained(&cancel);
     });
 }

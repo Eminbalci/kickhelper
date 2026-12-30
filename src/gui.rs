@@ -94,6 +94,10 @@ struct LiveSettings {
     hype_threshold: usize,
     banned_words_csv: String,
     soundboard_dir: String,
+    soundboard_volume: f32,
+    soundboard_cooldown_secs: u32,
+    soundboard_device: Option<usize>,
+    soundboard_chat_enabled: bool,
 }
 
 enum BackendCmd {
@@ -145,6 +149,10 @@ struct SavedSession {
     hype_threshold: u32,
     banned_words: String,
     soundboard_dir: String,
+    soundboard_volume: f32,
+    soundboard_cooldown_secs: u32,
+    soundboard_device: Option<usize>,
+    soundboard_chat_enabled: bool,
     overlay_port: u16,
 }
 
@@ -182,6 +190,10 @@ impl Default for SavedSession {
             hype_threshold: 8,
             banned_words: String::new(),
             soundboard_dir: String::new(),
+            soundboard_volume: 0.85,
+            soundboard_cooldown_secs: 3,
+            soundboard_device: None,
+            soundboard_chat_enabled: true,
             overlay_port: 8790,
         }
     }
@@ -323,7 +335,12 @@ struct KickTtsApp {
     hype_threshold: u32,
     banned_words_csv: String,
     soundboard_dir: String,
+    soundboard_volume: f32,
+    soundboard_cooldown_secs: u32,
+    soundboard_device: Option<usize>,
+    soundboard_chat_enabled: bool,
     soundboard_items: Vec<(String, PathBuf)>,
+    sfx_cancel: Arc<AtomicBool>,
     active_poll: Option<PollState>,
     summary_text: String,
     stats: Arc<Mutex<StreamStats>>,
@@ -387,14 +404,20 @@ impl KickTtsApp {
             hype_threshold: saved.hype_threshold.max(2) as usize,
             banned_words_csv: saved.banned_words.clone(),
             soundboard_dir: saved.soundboard_dir.clone(),
+            soundboard_volume: saved.soundboard_volume.clamp(0.0, 2.0),
+            soundboard_cooldown_secs: saved.soundboard_cooldown_secs.min(60),
+            soundboard_device: saved.soundboard_device,
+            soundboard_chat_enabled: saved.soundboard_chat_enabled,
         }));
         let stats = Arc::new(Mutex::new(StreamStats::default()));
+        let sfx_cancel = Arc::new(AtomicBool::new(false));
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<BackendCmd>();
         let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiMsg>();
         let ctx = cc.egui_ctx.clone();
         let backend_settings = Arc::clone(&live_settings);
         let backend_stats = Arc::clone(&stats);
+        let backend_sfx_cancel = Arc::clone(&sfx_cancel);
         let backend_cfg = cfg.clone();
 
         std::thread::Builder::new()
@@ -408,6 +431,7 @@ impl KickTtsApp {
                     backend_cfg,
                     backend_settings,
                     backend_stats,
+                    backend_sfx_cancel,
                     cmd_rx,
                     ui_tx,
                     ctx,
@@ -444,6 +468,9 @@ impl KickTtsApp {
             keyword_max_distance: 0.35,
             keywords: saved.clip_keywords,
         };
+        let soundboard_device = saved
+            .soundboard_device
+            .filter(|idx| devices.iter().any(|(i, _)| i == idx));
         let clip_output_text = clip_cfg.output_dir.to_string_lossy().to_string();
         let clip_engine = ClipRecorderEngine::new(clip_cfg.clone());
 
@@ -487,6 +514,11 @@ impl KickTtsApp {
             banned_words_csv: saved.banned_words,
             soundboard_items: scan_soundboard_dir(&saved.soundboard_dir),
             soundboard_dir: saved.soundboard_dir,
+            soundboard_volume: saved.soundboard_volume.clamp(0.0, 2.0),
+            soundboard_cooldown_secs: saved.soundboard_cooldown_secs.min(60),
+            soundboard_device,
+            soundboard_chat_enabled: saved.soundboard_chat_enabled,
+            sfx_cancel,
             active_poll: None,
             summary_text: String::new(),
             stats,
@@ -528,6 +560,10 @@ impl KickTtsApp {
             hype_threshold: self.hype_threshold,
             banned_words: self.banned_words_csv.clone(),
             soundboard_dir: self.soundboard_dir.trim().to_string(),
+            soundboard_volume: self.soundboard_volume,
+            soundboard_cooldown_secs: self.soundboard_cooldown_secs,
+            soundboard_device: self.soundboard_device,
+            soundboard_chat_enabled: self.soundboard_chat_enabled,
             overlay_port: self.overlay_port,
         });
     }
@@ -546,6 +582,10 @@ impl KickTtsApp {
         s.hype_threshold = self.hype_threshold as usize;
         s.banned_words_csv = self.banned_words_csv.clone();
         s.soundboard_dir = self.soundboard_dir.trim().to_string();
+        s.soundboard_volume = self.soundboard_volume;
+        s.soundboard_cooldown_secs = self.soundboard_cooldown_secs;
+        s.soundboard_device = self.soundboard_device;
+        s.soundboard_chat_enabled = self.soundboard_chat_enabled;
     }
 
     fn push_feed(&mut self, entry: FeedEntry) {
@@ -1756,6 +1796,75 @@ impl KickTtsApp {
                 }
             });
             ui.add_space(8.0);
+            if labeled_slider(
+                ui,
+                "Ses Seviyesi",
+                format!("{:.0}%", self.soundboard_volume * 100.0),
+                &mut self.soundboard_volume,
+                0.0..=2.0,
+                Some(0.05),
+            ) {
+                changed = true;
+            }
+            ui.add_space(6.0);
+            if labeled_slider_u32(
+                ui,
+                "Bekleme Suresi (Cooldown)",
+                format!("{} sn", self.soundboard_cooldown_secs),
+                &mut self.soundboard_cooldown_secs,
+                0..=30,
+            ) {
+                changed = true;
+            }
+            ui.add_space(6.0);
+            field_label(ui, "Soundboard Cikis Cihazi");
+            let sb_dev_label = self
+                .soundboard_device
+                .and_then(|idx| {
+                    self.devices
+                        .iter()
+                        .find(|(i, _)| *i == idx)
+                        .map(|(i, name)| format!("[{i}] {name}"))
+                })
+                .unwrap_or_else(|| "TTS ile ayni".to_string());
+            egui::ComboBox::from_id_salt("soundboard_device_combo")
+                .width(ui.available_width())
+                .selected_text(sb_dev_label)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_value(&mut self.soundboard_device, None, "TTS ile ayni")
+                        .clicked()
+                    {
+                        changed = true;
+                    }
+                    for (idx, name) in &self.devices {
+                        if ui
+                            .selectable_value(
+                                &mut self.soundboard_device,
+                                Some(*idx),
+                                format!("[{idx}] {name}"),
+                            )
+                            .clicked()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut self.soundboard_chat_enabled, "Chatten !komut ile cal")
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if danger_button(ui, "Durdur", 78.0).clicked() {
+                        self.sfx_cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+            });
+            ui.add_space(8.0);
             if self.soundboard_items.is_empty() {
                 ui.label(
                     RichText::new("Klasorde ses dosyasi yok. ornek: alkis.mp3 -> chatte !alkis")
@@ -1766,8 +1875,16 @@ impl KickTtsApp {
                 ui.horizontal_wrapped(|ui| {
                     for (cmd, path) in &self.soundboard_items {
                         if primary_button(ui, cmd, 76.0).clicked() {
-                            let dev = self.selected_device_idx.map(|i| i.to_string());
-                            play_audio_async(path.clone(), dev);
+                            let dev = self
+                                .soundboard_device
+                                .or(self.selected_device_idx)
+                                .map(|i| i.to_string());
+                            play_audio_async(
+                                path.clone(),
+                                dev,
+                                self.soundboard_volume,
+                                Arc::clone(&self.sfx_cancel),
+                            );
                         }
                     }
                 });
@@ -2093,6 +2210,7 @@ async fn run_backend(
     cfg: AppConfig,
     live_settings: Arc<Mutex<LiveSettings>>,
     stats: Arc<Mutex<StreamStats>>,
+    sfx_cancel: Arc<AtomicBool>,
     mut cmd_rx: mpsc::UnboundedReceiver<BackendCmd>,
     ui_tx: std::sync::mpsc::Sender<UiMsg>,
     ctx: egui::Context,
@@ -2274,6 +2392,7 @@ async fn run_backend(
                 let cooldown = cfg.user_cooldown_seconds;
                 let settings_ref = Arc::clone(&live_settings);
                 let stats_ref = Arc::clone(&stats);
+                let sfx_cancel_ref = Arc::clone(&sfx_cancel);
                 let tts_ref = tts_tx.clone();
                 let overlay_ref = overlay_tx.clone();
                 let cancel_ref = Arc::clone(&cancel_flag);
@@ -2336,6 +2455,10 @@ async fn run_backend(
                                     hype_thresh,
                                     banned_csv,
                                     sb_dir,
+                                    sb_vol,
+                                    sb_cooldown,
+                                    sb_dev,
+                                    sb_chat_on,
                                     out_dev,
                                 ) = {
                                     let s = settings_ref.lock().unwrap();
@@ -2349,6 +2472,10 @@ async fn run_backend(
                                         s.hype_threshold,
                                         s.banned_words_csv.clone(),
                                         s.soundboard_dir.clone(),
+                                        s.soundboard_volume,
+                                        s.soundboard_cooldown_secs,
+                                        s.soundboard_device,
+                                        s.soundboard_chat_enabled,
                                         s.device.clone(),
                                     )
                                 };
@@ -2409,9 +2536,11 @@ async fn run_backend(
                                             user: msg.username.clone(),
                                             reason: format!("Chat: {}", msg.username),
                                         });
-                                    } else if lowered.starts_with('!') && !sb_dir.is_empty() {
-                                        let cooldown_ok = last_sfx
-                                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
+                                    } else if sb_chat_on && lowered.starts_with('!') && !sb_dir.is_empty() {
+                                        let cooldown_ok = last_sfx.is_none_or(|t| {
+                                            t.elapsed()
+                                                >= Duration::from_secs(u64::from(sb_cooldown))
+                                        });
                                         if cooldown_ok {
                                             if let Some((_, sfx_path)) =
                                                 scan_soundboard_dir(&sb_dir)
@@ -2419,7 +2548,15 @@ async fn run_backend(
                                                     .find(|(cmd, _)| cmd == &lowered)
                                             {
                                                 last_sfx = Some(Instant::now());
-                                                play_audio_async(sfx_path, out_dev);
+                                                let target_dev = sb_dev
+                                                    .map(|i| i.to_string())
+                                                    .or(out_dev);
+                                                play_audio_async(
+                                                    sfx_path,
+                                                    target_dev,
+                                                    sb_vol,
+                                                    Arc::clone(&sfx_cancel_ref),
+                                                );
                                                 emit(UiMsg::Feed(FeedEntry {
                                                     kind: FeedKind::System,
                                                     user: msg.username.clone(),
