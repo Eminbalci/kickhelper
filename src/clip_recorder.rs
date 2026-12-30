@@ -14,6 +14,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use image::ColorType;
 use image::codecs::jpeg::JpegEncoder;
 
+use crate::app_audio::{AppAudioRule, check_app_rules, poll_active_audio_apps, poll_system_peak};
 use crate::voice_triggers::{KeywordSpotter, KeywordTemplate, LaughterDetector};
 
 pub const HOTKEY_OPTIONS: &[(&str, u16)] = &[
@@ -54,6 +55,9 @@ pub struct ClipRecorderConfig {
     pub keyword_trigger_enabled: bool,
     pub keyword_max_distance: f32,
     pub keywords: Vec<KeywordTemplate>,
+    pub system_audio_enabled: bool,
+    pub system_audio_threshold: f32,
+    pub app_audio_rules: Vec<AppAudioRule>,
 }
 
 impl Default for ClipRecorderConfig {
@@ -76,6 +80,9 @@ impl Default for ClipRecorderConfig {
             keyword_trigger_enabled: false,
             keyword_max_distance: 0.35,
             keywords: Vec::new(),
+            system_audio_enabled: false,
+            system_audio_threshold: 0.70,
+            app_audio_rules: Vec::new(),
         }
     }
 }
@@ -178,6 +185,96 @@ impl ClipRecorderEngine {
 
     pub fn saved_clips(&self) -> Vec<SavedClipInfo> {
         self.saved_clips.lock().unwrap().clone()
+    }
+
+    pub fn load_recent_clips_from_disk(&self, max_count: usize) {
+        let dir = self.config.lock().unwrap().output_dir.clone();
+        let mut found: Vec<(std::time::SystemTime, SavedClipInfo)> = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+
+        let mut candidate_files = Vec::new();
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                candidate_files.push(p);
+            } else if p.is_dir() {
+                if let Ok(sub) = std::fs::read_dir(&p) {
+                    for s in sub.flatten() {
+                        let sp = s.path();
+                        if sp.is_file() {
+                            candidate_files.push(sp);
+                        }
+                    }
+                }
+            }
+        }
+
+        for path in candidate_files {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_lowercase())
+                .unwrap_or_default();
+            if ext != "mp4" && ext != "avi" {
+                continue;
+            }
+            if path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.ends_with("_9x16"))
+            {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            let created_dt: chrono::DateTime<Local> = modified.into();
+            let mut game_title = path
+                .parent()
+                .and_then(|d| d.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("Klip")
+                .to_string();
+            let mut reason = "Diskten yuklendi".to_string();
+
+            let json_path = path.with_extension("json");
+            if let Ok(raw) = std::fs::read_to_string(&json_path) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(gt) = v.get("game_title").and_then(|x| x.as_str()) {
+                        game_title = gt.to_string();
+                    }
+                    if let Some(r) = v.get("reason").and_then(|x| x.as_str()) {
+                        reason = r.to_string();
+                    }
+                }
+            }
+
+            let wav = path.with_extension("wav");
+            let audio_path = if wav.is_file() { Some(wav) } else { None };
+            found.push((
+                modified,
+                SavedClipInfo {
+                    path,
+                    audio_path,
+                    game_title,
+                    frames: 0,
+                    size_bytes: meta.len(),
+                    created_at: created_dt.format("%d.%m %H:%M").to_string(),
+                    reason,
+                },
+            ));
+        }
+
+        found.sort_by(|a, b| b.0.cmp(&a.0));
+        let recent: Vec<SavedClipInfo> = found
+            .into_iter()
+            .take(max_count)
+            .map(|(_, info)| info)
+            .collect();
+        *self.saved_clips.lock().unwrap() = recent;
     }
 
     pub fn keywords(&self) -> Vec<KeywordTemplate> {
@@ -328,7 +425,30 @@ impl ClipRecorderEngine {
                     buffered,
                 );
 
-                let auto_reason = voice_reason.or_else(|| {
+                let cooldown_ok = last_auto_clip.elapsed()
+                    >= Duration::from_secs(u64::from(cfg.trigger_cooldown_secs.max(3)));
+                let app_audio_reason = if cooldown_ok && buffered >= 5 {
+                    if cfg.system_audio_enabled {
+                        let sys_peak = poll_system_peak();
+                        if sys_peak >= cfg.system_audio_threshold {
+                            Some(format!("Sistem sesi ({:.0}%)", sys_peak * 100.0))
+                        } else if !cfg.app_audio_rules.is_empty() {
+                            let apps = poll_active_audio_apps();
+                            check_app_rules(&apps, &cfg.app_audio_rules)
+                        } else {
+                            None
+                        }
+                    } else if !cfg.app_audio_rules.is_empty() {
+                        let apps = poll_active_audio_apps();
+                        check_app_rules(&apps, &cfg.app_audio_rules)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let auto_reason = voice_reason.or(app_audio_reason).or_else(|| {
                     if sound_triggered {
                         Some("Ses / Periyodik tetikleyici".to_string())
                     } else {

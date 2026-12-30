@@ -11,6 +11,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 
+use crate::app_audio::{ActiveAudioApp, AppAudioRule, poll_active_audio_apps, poll_system_peak};
 use crate::audio::{AudioPlayer, list_output_devices, play_audio_async};
 use crate::clip_recorder::{
     ClipRecorderConfig, ClipRecorderEngine, HOTKEY_OPTIONS, hotkey_label,
@@ -204,6 +205,9 @@ struct SavedSession {
     clip_laughter_threshold: f32,
     clip_keyword_enabled: bool,
     clip_keywords: Vec<crate::voice_triggers::KeywordTemplate>,
+    clip_system_audio_enabled: bool,
+    clip_system_audio_threshold: f32,
+    app_audio_rules: Vec<AppAudioRule>,
     clip_on_chat_command: bool,
     auto_buffer_on_live: bool,
     // Growth settings
@@ -251,6 +255,9 @@ impl Default for SavedSession {
             clip_laughter_threshold: def_clip.laughter_threshold,
             clip_keyword_enabled: def_clip.keyword_trigger_enabled,
             clip_keywords: Vec::new(),
+            clip_system_audio_enabled: false,
+            clip_system_audio_threshold: 0.70,
+            app_audio_rules: Vec::new(),
             clip_on_chat_command: true,
             auto_buffer_on_live: true,
             greeter_enabled: true,
@@ -413,6 +420,9 @@ struct KickTtsApp {
     clip_status: String,
     clip_status_is_err: bool,
     clip_keyword_name: String,
+    new_app_exe: String,
+    detected_audio_apps: Vec<ActiveAudioApp>,
+    last_audio_scan: Option<Instant>,
     clip_on_chat_command: bool,
     clip_delay_secs: f32,
     auto_buffer_on_live: bool,
@@ -573,12 +583,16 @@ impl KickTtsApp {
             keyword_trigger_enabled: saved.clip_keyword_enabled,
             keyword_max_distance: 0.35,
             keywords: saved.clip_keywords,
+            system_audio_enabled: saved.clip_system_audio_enabled,
+            system_audio_threshold: saved.clip_system_audio_threshold.clamp(0.1, 1.0),
+            app_audio_rules: saved.app_audio_rules,
         };
         let soundboard_device = saved
             .soundboard_device
             .filter(|idx| devices.iter().any(|(i, _)| i == idx));
         let clip_output_text = clip_cfg.output_dir.to_string_lossy().to_string();
         let clip_engine = ClipRecorderEngine::new(clip_cfg.clone());
+        clip_engine.load_recent_clips_from_disk(10);
 
         Self {
             tab: ActiveTab::KickTts,
@@ -606,6 +620,9 @@ impl KickTtsApp {
             clip_status: String::new(),
             clip_status_is_err: false,
             clip_keyword_name: String::new(),
+            new_app_exe: String::new(),
+            detected_audio_apps: Vec::new(),
+            last_audio_scan: None,
             clip_on_chat_command: saved.clip_on_chat_command,
             clip_delay_secs: saved.clip_delay_secs.clamp(0.0, 20.0),
             auto_buffer_on_live: saved.auto_buffer_on_live,
@@ -667,6 +684,9 @@ impl KickTtsApp {
             clip_laughter_threshold: self.clip_cfg.laughter_threshold,
             clip_keyword_enabled: self.clip_cfg.keyword_trigger_enabled,
             clip_keywords: self.clip_engine.keywords(),
+            clip_system_audio_enabled: self.clip_cfg.system_audio_enabled,
+            clip_system_audio_threshold: self.clip_cfg.system_audio_threshold,
+            app_audio_rules: self.clip_cfg.app_audio_rules.clone(),
             clip_on_chat_command: self.clip_on_chat_command,
             auto_buffer_on_live: self.auto_buffer_on_live,
             greeter_enabled: self.greeter_enabled,
@@ -832,6 +852,7 @@ impl KickTtsApp {
                         self.clip_output_text = path.clone();
                         self.clip_cfg.output_dir = PathBuf::from(&path);
                         self.clip_engine.update_config(self.clip_cfg.clone());
+                        self.clip_engine.load_recent_clips_from_disk(10);
                     }
                     self.persist_session();
                 }
@@ -1713,6 +1734,122 @@ impl KickTtsApp {
             }
         });
 
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "SISTEM VE UYGULAMA SESI (DISCORD / OYUN)");
+            let sys_peak = poll_system_peak();
+            if ui
+                .checkbox(
+                    &mut self.clip_cfg.system_audio_enabled,
+                    format!("Tum sistem sesi (Discord+Oyun) [{:.0}%]", sys_peak * 100.0),
+                )
+                .changed()
+            {
+                cfg_changed = true;
+            }
+            if self.clip_cfg.system_audio_enabled {
+                ui.add_space(4.0);
+                if labeled_slider(
+                    ui,
+                    "Sistem Sesi Esigi",
+                    format!("{:.0}%", self.clip_cfg.system_audio_threshold * 100.0),
+                    &mut self.clip_cfg.system_audio_threshold,
+                    0.1..=1.0,
+                    Some(0.05),
+                ) {
+                    cfg_changed = true;
+                }
+            }
+            ui.add_space(8.0);
+            if self
+                .last_audio_scan
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+            {
+                self.detected_audio_apps = poll_active_audio_apps();
+                self.last_audio_scan = Some(Instant::now());
+            }
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_app_exe)
+                        .hint_text("ornek: Discord.exe")
+                        .margin(Margin::symmetric(8, 6))
+                        .desired_width(ui.available_width() - 82.0),
+                );
+                if secondary_button(ui, "Ekle", 74.0).clicked() {
+                    let exe = self.new_app_exe.trim().to_string();
+                    if !exe.is_empty()
+                        && !self
+                            .clip_cfg
+                            .app_audio_rules
+                            .iter()
+                            .any(|r| r.exe_name.eq_ignore_ascii_case(&exe))
+                    {
+                        self.clip_cfg.app_audio_rules.push(AppAudioRule {
+                            exe_name: exe,
+                            threshold: 0.65,
+                            enabled: true,
+                        });
+                        self.new_app_exe.clear();
+                        cfg_changed = true;
+                    }
+                }
+            });
+
+            if !self.detected_audio_apps.is_empty() {
+                ui.add_space(6.0);
+                field_label(ui, "Acik ses uygulamalari:");
+                ui.horizontal_wrapped(|ui| {
+                    for app in &self.detected_audio_apps {
+                        let label = format!("+ {} ({:.0}%)", app.exe_name, app.peak * 100.0);
+                        if ui.small_button(label).clicked()
+                            && !self
+                                .clip_cfg
+                                .app_audio_rules
+                                .iter()
+                                .any(|r| r.exe_name.eq_ignore_ascii_case(&app.exe_name))
+                        {
+                            self.clip_cfg.app_audio_rules.push(AppAudioRule {
+                                exe_name: app.exe_name.clone(),
+                                threshold: 0.65,
+                                enabled: true,
+                            });
+                            cfg_changed = true;
+                        }
+                    }
+                });
+            }
+
+            let mut rm_rule = None;
+            for (idx, rule) in self.clip_cfg.app_audio_rules.iter_mut().enumerate() {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut rule.enabled, &rule.exe_name).changed() {
+                        cfg_changed = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Sil").clicked() {
+                            rm_rule = Some(idx);
+                        }
+                    });
+                });
+                if labeled_slider(
+                    ui,
+                    "Ses Esigi",
+                    format!("{:.0}%", rule.threshold * 100.0),
+                    &mut rule.threshold,
+                    0.1..=1.0,
+                    Some(0.05),
+                ) {
+                    cfg_changed = true;
+                }
+            }
+            if let Some(i) = rm_rule {
+                self.clip_cfg.app_audio_rules.remove(i);
+                cfg_changed = true;
+            }
+        });
+
         if cfg_changed {
             self.clip_engine.update_config(self.clip_cfg.clone());
             self.persist_session();
@@ -1720,11 +1857,11 @@ impl KickTtsApp {
     }
 
     fn render_clipper_main(&mut self, ui: &mut egui::Ui) {
-        let clips = self.clip_engine.saved_clips();
+        let clips: Vec<_> = self.clip_engine.saved_clips().into_iter().take(10).collect();
         let mut delete_idx: Option<usize> = None;
 
         ui.horizontal(|ui| {
-            section_title(ui, "KAYDEDILEN KLIPLER");
+            section_title(ui, "SON 10 KLIP");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{} klip", clips.len()))
