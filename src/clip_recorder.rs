@@ -585,9 +585,9 @@ fn save_buffer_to_avi(
     }
 
     let now = Local::now();
-    let date_dir = now.format("%Y-%m-%d").to_string();
+    let date_time = now.format("%Y-%m-%d_%H-%M-%S").to_string();
     let reason_dir = sanitize_folder_name(&reason);
-    let target_dir = cfg.output_dir.join(date_dir).join(reason_dir);
+    let target_dir = cfg.output_dir.join(format!("{date_time}_{reason_dir}"));
     std::fs::create_dir_all(&target_dir)?;
 
     let timestamp = now.format("%Y%m%d_%H%M%S").to_string();
