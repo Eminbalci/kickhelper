@@ -48,6 +48,7 @@ pub struct ClipRecorderConfig {
     pub sound_trigger_threshold: f32,
     pub periodic_auto_clip_secs: u32,
     pub trigger_cooldown_secs: u32,
+    pub post_trigger_delay_secs: f32,
     pub laughter_trigger_enabled: bool,
     pub laughter_threshold: f32,
     pub keyword_trigger_enabled: bool,
@@ -58,7 +59,7 @@ pub struct ClipRecorderConfig {
 impl Default for ClipRecorderConfig {
     fn default() -> Self {
         Self {
-            buffer_seconds: 20,
+            buffer_seconds: 30,
             fps: 15,
             scale_percent: 50,
             jpeg_quality: 70,
@@ -69,6 +70,7 @@ impl Default for ClipRecorderConfig {
             sound_trigger_threshold: 0.65,
             periodic_auto_clip_secs: 0,
             trigger_cooldown_secs: 15,
+            post_trigger_delay_secs: 10.0,
             laughter_trigger_enabled: false,
             laughter_threshold: 0.22,
             keyword_trigger_enabled: false,
@@ -292,6 +294,7 @@ impl ClipRecorderEngine {
         self.worker = Some(thread::spawn(move || {
             let mut prev_hotkey = false;
             let mut last_auto_clip = Instant::now();
+            let mut pending_save: Option<(Instant, String)> = None;
             let mut bgra_scratch = Vec::new();
             let mut rgb_scratch = Vec::new();
 
@@ -340,18 +343,45 @@ impl ClipRecorderEngine {
                 };
 
                 if let Some(save_reason) = reason {
-                    if let Err(err) = save_buffer_to_avi(
-                        &ring,
-                        &audio_ring,
-                        audio_sr.load(Ordering::Relaxed) as u32,
-                        &cfg,
-                        &saved,
-                        save_reason.clone(),
-                    ) {
-                        *last_error.lock().unwrap() = Some(err.to_string());
-                    } else {
+                    if cfg.post_trigger_delay_secs <= 0.0 {
+                        if let Err(err) = save_buffer_to_avi(
+                            &ring,
+                            &audio_ring,
+                            audio_sr.load(Ordering::Relaxed) as u32,
+                            &cfg,
+                            &saved,
+                            save_reason.clone(),
+                        ) {
+                            *last_error.lock().unwrap() = Some(err.to_string());
+                        } else {
+                            last_auto_clip = Instant::now();
+                            *last_reason.lock().unwrap() = Some(save_reason);
+                        }
+                    } else if pending_save.is_none() {
                         last_auto_clip = Instant::now();
-                        *last_reason.lock().unwrap() = Some(save_reason);
+                        let due =
+                            Instant::now() + Duration::from_secs_f32(cfg.post_trigger_delay_secs);
+                        *last_reason.lock().unwrap() =
+                            Some(format!("{save_reason} ({:.0}sn bekleniyor...)", cfg.post_trigger_delay_secs));
+                        pending_save = Some((due, save_reason));
+                    }
+                }
+                if let Some((due, _)) = pending_save.as_ref() {
+                    if Instant::now() >= *due {
+                        let (_, save_reason) = pending_save.take().unwrap();
+                        if let Err(err) = save_buffer_to_avi(
+                            &ring,
+                            &audio_ring,
+                            audio_sr.load(Ordering::Relaxed) as u32,
+                            &cfg,
+                            &saved,
+                            save_reason.clone(),
+                        ) {
+                            *last_error.lock().unwrap() = Some(err.to_string());
+                        } else {
+                            last_auto_clip = Instant::now();
+                            *last_reason.lock().unwrap() = Some(save_reason);
+                        }
                     }
                 }
                 prev_hotkey = hotkey_down;

@@ -237,7 +237,7 @@ impl Default for SavedSession {
             vip_speed_mult: 1.15,
             tts_perms: RolePermissions::default(),
             clip_output_dir: String::new(),
-            clip_delay_secs: 0.0,
+            clip_delay_secs: 10.0,
             clip_hotkey_vk: def_clip.hotkey_vk,
             clip_buffer_seconds: def_clip.buffer_seconds,
             clip_fps: def_clip.fps,
@@ -567,6 +567,7 @@ impl KickTtsApp {
             sound_trigger_threshold: saved.clip_sound_threshold.clamp(0.1, 1.0),
             periodic_auto_clip_secs: saved.clip_periodic_secs,
             trigger_cooldown_secs: 15,
+            post_trigger_delay_secs: saved.clip_delay_secs.clamp(0.0, 20.0),
             laughter_trigger_enabled: saved.clip_laughter_enabled,
             laughter_threshold: saved.clip_laughter_threshold.clamp(0.05, 0.5),
             keyword_trigger_enabled: saved.clip_keyword_enabled,
@@ -606,7 +607,7 @@ impl KickTtsApp {
             clip_status_is_err: false,
             clip_keyword_name: String::new(),
             clip_on_chat_command: saved.clip_on_chat_command,
-            clip_delay_secs: saved.clip_delay_secs.clamp(0.0, 15.0),
+            clip_delay_secs: saved.clip_delay_secs.clamp(0.0, 20.0),
             auto_buffer_on_live: saved.auto_buffer_on_live,
             stream_is_live: false,
             last_chat_clip: None,
@@ -1635,9 +1636,11 @@ impl KickTtsApp {
                 "Klip Gecikmesi (Sonrasini yakala)",
                 format!("{:.1}s", self.clip_delay_secs),
                 &mut self.clip_delay_secs,
-                0.0..=15.0,
+                0.0..=20.0,
                 Some(0.5),
             ) {
+                self.clip_cfg.post_trigger_delay_secs = self.clip_delay_secs;
+                cfg_changed = true;
                 self.persist_session();
             }
             ui.add_space(6.0);
