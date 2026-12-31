@@ -3526,10 +3526,9 @@ impl KickTtsApp {
                     if danger_button(ui, "Overlay Durdur", half_w).clicked() {
                         let _ = self.cmd_tx.send(BackendCmd::StopOverlay);
                     }
-                    if primary_button(ui, "Overlay Baslat", half_w).clicked() {
-                        let _ = self.cmd_tx.send(BackendCmd::StartOverlay(self.overlay_port));
-                        self.push_goal_overlay();
-                    }
+                } else if primary_button(ui, "Overlay Baslat", half_w).clicked() {
+                    let _ = self.cmd_tx.send(BackendCmd::StartOverlay(self.overlay_port));
+                    self.push_goal_overlay();
                 }
                 if secondary_button(ui, "Test Bildirim", half_w).clicked() {
                     let _ = self.cmd_tx.send(BackendCmd::OverlayAlert(OverlayEvent::new(
