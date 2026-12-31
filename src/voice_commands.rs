@@ -48,6 +48,21 @@ pub fn default_voice_commands() -> Vec<VoiceCommandRule> {
             action: "/timeout {username} {sure}".to_string(),
             enabled: true,
         },
+        VoiceCommandRule {
+            pattern: "bani kaldir {username}".to_string(),
+            action: "/unban {username}".to_string(),
+            enabled: true,
+        },
+        VoiceCommandRule {
+            pattern: "banini kaldir {username}".to_string(),
+            action: "/unban {username}".to_string(),
+            enabled: true,
+        },
+        VoiceCommandRule {
+            pattern: "timeout kaldir {username}".to_string(),
+            action: "/untimeout {username}".to_string(),
+            enabled: true,
+        },
     ]
 }
 
@@ -154,6 +169,12 @@ mod tests {
         let (_, title) =
             match_voice_command(&rules, "başlığı Minecraft oynuyoruz yap").unwrap();
         assert_eq!(title, "/baslik minecraft oynuyoruz");
+        let (_, unban) =
+            match_voice_command(&rules, "banını kaldır Ahmet").unwrap();
+        assert_eq!(unban, "/unban ahmet");
+        let (_, untimeout) =
+            match_voice_command(&rules, "timeout kaldır Mehmet").unwrap();
+        assert_eq!(untimeout, "/untimeout mehmet");
     }
 
     #[test]

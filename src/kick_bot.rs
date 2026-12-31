@@ -468,7 +468,62 @@ pub async fn moderate_ban_or_timeout(
     Ok(())
 }
 
-/// Executes an expanded voice/bot action (`/oyun`, `/baslik`, `/ban`, `/timeout`, or plain chat message).
+/// Removes a ban or timeout for a user via `DELETE /public/v1/moderation/bans`.
+pub async fn moderate_unban(
+    access_token: &str,
+    broadcaster_id: u64,
+    username: &str,
+) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let target_id = resolve_user_id_by_slug(&client, access_token, username).await?;
+    let payload = json!({
+        "broadcaster_user_id": broadcaster_id,
+        "user_id": target_id
+    });
+    let resp = client
+        .delete("https://api.kick.com/public/v1/moderation/bans")
+        .bearer_auth(access_token.trim())
+        .header("Accept", "application/json")
+        .json(&payload)
+        .send()
+        .await
+        .context("Kick unban istegi basarisiz")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("Ban kaldirma hatasi (HTTP {status}): {body}");
+    }
+    Ok(())
+}
+
+/// Deletes a single chat message via `DELETE /public/v1/chat/{message_id}`.
+pub async fn delete_chat_message(access_token: &str, message_id: &str) -> Result<()> {
+    let mid = message_id.trim();
+    if mid.is_empty() {
+        bail!("Mesaj ID bos.");
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let url = format!("https://api.kick.com/public/v1/chat/{}", url_encode(mid));
+    let resp = client
+        .delete(&url)
+        .bearer_auth(access_token.trim())
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .context("Kick mesaj silme istegi basarisiz")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("Mesaj silme hatasi (HTTP {status}): {body}");
+    }
+    Ok(())
+}
+
+/// Executes an expanded voice/bot action (`/oyun`, `/baslik`, `/ban`, `/timeout`, `/unban`, `/untimeout`, `/sil`, or plain chat message).
 pub async fn dispatch_command_action(
     access_token: &str,
     broadcaster_id: u64,
@@ -513,6 +568,25 @@ pub async fn dispatch_command_action(
             .unwrap_or(5);
         moderate_ban_or_timeout(access_token, broadcaster_id, user, Some(mins), None).await?;
         return Ok(format!("{user} kullanıcısına {mins} dakika timeout atıldı."));
+    }
+    for prefix in ["/unban ", "/banac "] {
+        if lower.starts_with(prefix) {
+            let user = trimmed[prefix.len()..].trim();
+            moderate_unban(access_token, broadcaster_id, user).await?;
+            return Ok(format!("Ban kaldırıldı: {user}"));
+        }
+    }
+    if lower.starts_with("/untimeout ") {
+        let user = trimmed["/untimeout ".len()..].trim();
+        moderate_unban(access_token, broadcaster_id, user).await?;
+        return Ok(format!("Timeout kaldırıldı: {user}"));
+    }
+    for prefix in ["/sil ", "/delete "] {
+        if lower.starts_with(prefix) {
+            let msg_id = trimmed[prefix.len()..].trim();
+            delete_chat_message(access_token, msg_id).await?;
+            return Ok("Mesaj silindi.".to_string());
+        }
     }
 
     send_kick_chat_message(access_token, broadcaster_id, trimmed).await?;
