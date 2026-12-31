@@ -332,6 +332,193 @@ async fn fetch_current_user_info(
     Ok((user_id, username))
 }
 
+/// Refreshes an expired Kick OAuth access token using the stored `refresh_token`.
+pub async fn refresh_kick_token(
+    client_id: &str,
+    client_secret: &str,
+    refresh_token: &str,
+) -> Result<OAuthTokens> {
+    let cid = client_id.trim();
+    let csec = client_secret.trim();
+    let rt = refresh_token.trim();
+    if cid.is_empty() || csec.is_empty() || rt.is_empty() {
+        bail!("Token yenilemek icin Client ID, Secret ve Refresh Token gerekli.");
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let form_body = format!(
+        "grant_type=refresh_token&client_id={}&client_secret={}&refresh_token={}",
+        url_encode(cid),
+        url_encode(csec),
+        url_encode(rt),
+    );
+    let resp = client
+        .post("https://id.kick.com/oauth/token")
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(form_body)
+        .send()
+        .await
+        .context("Kick token yenileme istegi basarisiz")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("Token yenileme hatasi (HTTP {status}): {body}");
+    }
+    let json: Value = resp.json().await.context("Gecersiz token yaniti")?;
+    let access_token = json
+        .get("access_token")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let new_rt = json
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .unwrap_or(rt)
+        .to_string();
+    if access_token.is_empty() {
+        bail!("Yenileme yanitinda access_token yok.");
+    }
+    let (user_id, username) = fetch_current_user_info(&client, &access_token)
+        .await
+        .unwrap_or((None, None));
+    Ok(OAuthTokens {
+        access_token,
+        refresh_token: new_rt,
+        user_id,
+        username,
+    })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChannelLiveStats {
+    pub is_live: bool,
+    pub viewer_count: u64,
+    pub category_name: String,
+    pub stream_title: String,
+    pub started_at: Option<String>,
+}
+
+/// Fetches live viewer count, title, category, and start time for the broadcaster via `GET /public/v1/channels`.
+pub async fn fetch_channel_live_stats(
+    access_token: &str,
+    broadcaster_id: u64,
+) -> Result<ChannelLiveStats> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let url = format!("https://api.kick.com/public/v1/channels?broadcaster_user_id={broadcaster_id}");
+    let resp = client
+        .get(&url)
+        .bearer_auth(access_token.trim())
+        .header("Accept", "application/json")
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        bail!("channels HTTP {}", resp.status());
+    }
+    let body: Value = resp.json().await?;
+    let item = body.pointer("/data/0").unwrap_or(&Value::Null);
+    let stream = item.get("stream").unwrap_or(&Value::Null);
+    let is_live = stream.get("is_live").and_then(Value::as_bool).unwrap_or(false);
+    let viewer_count = stream
+        .get("viewer_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let category_name = item
+        .pointer("/category/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let stream_title = item
+        .get("stream_title")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let started_at = stream
+        .get("start_time")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    Ok(ChannelLiveStats {
+        is_live,
+        viewer_count,
+        category_name,
+        stream_title,
+        started_at,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct ChannelRewardInfo {
+    pub id: String,
+    pub title: String,
+    pub cost: u64,
+}
+
+/// Lists channel point rewards via `GET /public/v1/channels/rewards`.
+pub async fn list_channel_rewards(access_token: &str) -> Result<Vec<ChannelRewardInfo>> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let resp = client
+        .get("https://api.kick.com/public/v1/channels/rewards")
+        .bearer_auth(access_token.trim())
+        .header("Accept", "application/json")
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("Oduller alinamadi (HTTP {status}): {body}");
+    }
+    let body: Value = resp.json().await?;
+    let mut out = Vec::new();
+    if let Some(arr) = body.get("data").and_then(Value::as_array) {
+        for r in arr {
+            let id = r.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let title = r.get("title").and_then(Value::as_str).unwrap_or_default().to_string();
+            let cost = r.get("cost").and_then(Value::as_u64).unwrap_or(0);
+            if !title.is_empty() {
+                out.push(ChannelRewardInfo { id, title, cost });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Creates a channel point reward via `POST /public/v1/channels/rewards`.
+pub async fn create_channel_reward(
+    access_token: &str,
+    title: &str,
+    cost: u64,
+    prompt: &str,
+) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let payload = json!({
+        "title": title.trim(),
+        "cost": cost.max(1),
+        "description": prompt.trim(),
+        "is_enabled": true,
+        "is_user_input_required": false
+    });
+    let resp = client
+        .post("https://api.kick.com/public/v1/channels/rewards")
+        .bearer_auth(access_token.trim())
+        .header("Accept", "application/json")
+        .json(&payload)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("Odul olusturulamadi (HTTP {status}): {body}");
+    }
+    Ok(())
+}
+
 /// Searches Kick categories by name and returns the top match `(id, name)`.
 pub async fn search_category_id(access_token: &str, query: &str) -> Result<(u64, String)> {
     let q = query.trim();

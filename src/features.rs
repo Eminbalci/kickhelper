@@ -4,6 +4,29 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 
+/// Periodic stream reminder (e.g. drink water, Discord link, follow reminder).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct StreamReminder {
+    pub text: String,
+    pub interval_mins: u32,
+    pub send_chat: bool,
+    pub speak_tts: bool,
+    pub enabled: bool,
+}
+
+impl Default for StreamReminder {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            interval_mins: 30,
+            send_chat: true,
+            speak_tts: true,
+            enabled: true,
+        }
+    }
+}
+
 /// User-defined chat command (e.g. `!dc`, `!steam`, `!sosyal`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]

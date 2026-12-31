@@ -63,6 +63,16 @@ pub fn default_voice_commands() -> Vec<VoiceCommandRule> {
             action: "/untimeout {username}".to_string(),
             enabled: true,
         },
+        VoiceCommandRule {
+            pattern: "sahneyi {sahne} yap".to_string(),
+            action: "/sahne {sahne}".to_string(),
+            enabled: true,
+        },
+        VoiceCommandRule {
+            pattern: "{sahne} sahnesine gec".to_string(),
+            action: "/sahne {sahne}".to_string(),
+            enabled: true,
+        },
     ]
 }
 

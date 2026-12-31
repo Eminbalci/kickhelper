@@ -19,8 +19,18 @@ fn compute_obs_auth(password: &str, salt: &str, challenge: &str) -> String {
     B64.encode(h2.finalize())
 }
 
-/// Sends a single OBS WebSocket v5 request (e.g., `SaveReplayBuffer` or `StartReplayBuffer`).
+/// Sends a single OBS WebSocket v5 request (e.g., `SaveReplayBuffer`, `StartReplayBuffer`, `SetCurrentProgramScene`).
 pub async fn send_obs_request(port: u16, password: &str, request_type: &str) -> Result<()> {
+    send_obs_request_with_data(port, password, request_type, None).await
+}
+
+/// Sends an OBS WebSocket v5 request with optional JSON `requestData`.
+pub async fn send_obs_request_with_data(
+    port: u16,
+    password: &str,
+    request_type: &str,
+    request_data: Option<Value>,
+) -> Result<()> {
     let url = format!("ws://127.0.0.1:{port}");
     let (ws, _) = connect_async(&url)
         .await
@@ -71,12 +81,16 @@ pub async fn send_obs_request(port: u16, password: &str, request_type: &str) -> 
     }
 
     // 4. Send Request (op: 6)
+    let mut req_d = json!({
+        "requestType": request_type,
+        "requestId": format!("kh-{request_type}")
+    });
+    if let Some(data) = request_data {
+        req_d["requestData"] = data;
+    }
     let req = json!({
         "op": 6,
-        "d": {
-            "requestType": request_type,
-            "requestId": format!("kh-{request_type}")
-        }
+        "d": req_d
     });
     write.send(Message::Text(req.to_string().into())).await?;
 
