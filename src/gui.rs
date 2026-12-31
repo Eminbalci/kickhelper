@@ -26,7 +26,10 @@ use crate::features::{
 };
 use crate::filter::MessageFilter;
 use crate::kick::{KickEvent, fetch_chatroom_id, fetch_is_live, listen_forever};
-use crate::kick_bot::{parse_broadcaster_id, send_kick_chat_message};
+use crate::kick_bot::{
+    OAUTH_REDIRECT_URI, OAuthTokens, parse_broadcaster_id, run_kick_oauth_login,
+    send_kick_chat_message,
+};
 use crate::obs_ws::send_obs_request;
 use crate::overlay::{OverlayEvent, OverlayGoal, OverlayPoll, run_overlay_server};
 use crate::shorts_export::{export_vertical_short, write_clip_sidecar};
@@ -89,6 +92,7 @@ enum UiMsg {
     ToggleMute,
     ObsStatus(String, bool),
     ChatBotStatus(String, bool),
+    KickOAuthDone(std::result::Result<OAuthTokens, String>),
     GoalIncrement { kind: String, amount: u32 },
 }
 
@@ -204,6 +208,10 @@ enum BackendCmd {
         broadcaster_id: u64,
         text: String,
     },
+    KickOAuthLogin {
+        client_id: String,
+        client_secret: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -261,6 +269,9 @@ struct SavedSession {
     custom_commands: Vec<CustomCommand>,
     chat_bot_enabled: bool,
     chat_bot_token: String,
+    chat_bot_refresh_token: String,
+    chat_bot_client_id: String,
+    chat_bot_client_secret: String,
     chat_bot_broadcaster_id: String,
     chat_bot_reply_clips: bool,
     chat_bot_reply_polls: bool,
@@ -334,6 +345,9 @@ impl Default for SavedSession {
             custom_commands: Vec::new(),
             chat_bot_enabled: false,
             chat_bot_token: String::new(),
+            chat_bot_refresh_token: String::new(),
+            chat_bot_client_id: String::new(),
+            chat_bot_client_secret: String::new(),
             chat_bot_broadcaster_id: String::new(),
             chat_bot_reply_clips: true,
             chat_bot_reply_polls: true,
@@ -633,12 +647,16 @@ struct KickTtsApp {
     new_cmd_cooldown: u32,
     chat_bot_enabled: bool,
     chat_bot_token: String,
+    chat_bot_refresh_token: String,
+    chat_bot_client_id: String,
+    chat_bot_client_secret: String,
     chat_bot_broadcaster_id: String,
     chat_bot_reply_clips: bool,
     chat_bot_reply_polls: bool,
     chat_bot_test_text: String,
     chat_bot_status: String,
     chat_bot_status_is_err: bool,
+    chat_bot_logging_in: bool,
     goal_enabled: bool,
     goal_title: String,
     goal_mode: String,
@@ -885,12 +903,16 @@ impl KickTtsApp {
             new_cmd_cooldown: 5,
             chat_bot_enabled: saved.chat_bot_enabled,
             chat_bot_token: saved.chat_bot_token,
+            chat_bot_refresh_token: saved.chat_bot_refresh_token,
+            chat_bot_client_id: saved.chat_bot_client_id,
+            chat_bot_client_secret: saved.chat_bot_client_secret,
             chat_bot_broadcaster_id: saved.chat_bot_broadcaster_id,
             chat_bot_reply_clips: saved.chat_bot_reply_clips,
             chat_bot_reply_polls: saved.chat_bot_reply_polls,
             chat_bot_test_text: String::new(),
             chat_bot_status: String::new(),
             chat_bot_status_is_err: false,
+            chat_bot_logging_in: false,
             goal_enabled: saved.goal_enabled,
             goal_title: saved.goal_title,
             goal_mode: saved.goal_mode,
@@ -975,6 +997,9 @@ impl KickTtsApp {
             custom_commands: self.custom_commands.clone(),
             chat_bot_enabled: self.chat_bot_enabled,
             chat_bot_token: self.chat_bot_token.clone(),
+            chat_bot_refresh_token: self.chat_bot_refresh_token.clone(),
+            chat_bot_client_id: self.chat_bot_client_id.trim().to_string(),
+            chat_bot_client_secret: self.chat_bot_client_secret.trim().to_string(),
             chat_bot_broadcaster_id: self.chat_bot_broadcaster_id.trim().to_string(),
             chat_bot_reply_clips: self.chat_bot_reply_clips,
             chat_bot_reply_polls: self.chat_bot_reply_polls,
@@ -1051,6 +1076,9 @@ impl KickTtsApp {
         self.custom_commands = s.custom_commands;
         self.chat_bot_enabled = s.chat_bot_enabled;
         self.chat_bot_token = s.chat_bot_token;
+        self.chat_bot_refresh_token = s.chat_bot_refresh_token;
+        self.chat_bot_client_id = s.chat_bot_client_id;
+        self.chat_bot_client_secret = s.chat_bot_client_secret;
         self.chat_bot_broadcaster_id = s.chat_bot_broadcaster_id;
         self.chat_bot_reply_clips = s.chat_bot_reply_clips;
         self.chat_bot_reply_polls = s.chat_bot_reply_polls;
@@ -1324,6 +1352,41 @@ impl KickTtsApp {
                         text: status,
                         tag: "bot",
                     });
+                }
+                UiMsg::KickOAuthDone(res) => {
+                    self.chat_bot_logging_in = false;
+                    match res {
+                        Ok(tokens) => {
+                            self.chat_bot_token = tokens.access_token;
+                            if !tokens.refresh_token.is_empty() {
+                                self.chat_bot_refresh_token = tokens.refresh_token;
+                            }
+                            if let Some(uid) = tokens.user_id {
+                                self.chat_bot_broadcaster_id = uid.to_string();
+                            }
+                            self.chat_bot_enabled = true;
+                            self.chat_bot_status = "Kick hesabi baglandi!".to_string();
+                            self.chat_bot_status_is_err = false;
+                            self.sync_settings();
+                            self.persist_session();
+                            self.push_feed(FeedEntry {
+                                kind: FeedKind::System,
+                                user: "Bot".to_string(),
+                                text: "Kick hesabi ile giris basarili, yanit botu aktif.".to_string(),
+                                tag: "oauth",
+                            });
+                        }
+                        Err(err) => {
+                            self.chat_bot_status = format!("Giris hatasi: {err}");
+                            self.chat_bot_status_is_err = true;
+                            self.push_feed(FeedEntry {
+                                kind: FeedKind::Error,
+                                user: "Bot".to_string(),
+                                text: format!("Kick giris hatasi: {err}"),
+                                tag: "oauth",
+                            });
+                        }
+                    }
                 }
                 UiMsg::GoalIncrement { kind, amount } => {
                     let matches_mode = self.goal_mode == "ikisi"
@@ -2923,6 +2986,68 @@ impl KickTtsApp {
                 changed = true;
             }
             ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("Redirect URI: {OAUTH_REDIRECT_URI}"))
+                    .size(10.5)
+                    .color(MUTED),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Client ID").size(11.5).color(MUTED));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.chat_bot_client_id)
+                            .hint_text("kick.com/settings/developer")
+                            .margin(Margin::symmetric(8, 4))
+                            .desired_width(ui.available_width()),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Secret").size(11.5).color(MUTED));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.chat_bot_client_secret)
+                            .password(true)
+                            .hint_text("Client Secret")
+                            .margin(Margin::symmetric(8, 4))
+                            .desired_width(ui.available_width()),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.add_space(6.0);
+            let login_label = if self.chat_bot_logging_in {
+                "Tarayicida giris bekleniyor..."
+            } else {
+                "Kick ile Giris Yap"
+            };
+            if ui
+                .add_enabled(
+                    !self.chat_bot_logging_in,
+                    egui::Button::new(RichText::new(login_label).strong().color(BG))
+                        .fill(ACCENT)
+                        .corner_radius(CornerRadius::same(7))
+                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                )
+                .clicked()
+            {
+                self.chat_bot_logging_in = true;
+                self.chat_bot_status = "Tarayici aciliyor, lutfen izin ver...".to_string();
+                self.chat_bot_status_is_err = false;
+                self.persist_session();
+                let _ = self.cmd_tx.send(BackendCmd::KickOAuthLogin {
+                    client_id: self.chat_bot_client_id.trim().to_string(),
+                    client_secret: self.chat_bot_client_secret.trim().to_string(),
+                });
+            }
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("User ID").size(12.0).color(MUTED));
                 if ui
@@ -4632,6 +4757,20 @@ async fn run_backend(
                             let _ = ui.send(UiMsg::ChatBotStatus(format!("{err}"), true));
                         }
                     }
+                    ctx.request_repaint();
+                });
+            }
+            BackendCmd::KickOAuthLogin {
+                client_id,
+                client_secret,
+            } => {
+                let ui = ui_tx.clone();
+                let ctx = ctx.clone();
+                tokio::spawn(async move {
+                    let res = run_kick_oauth_login(&client_id, &client_secret)
+                        .await
+                        .map_err(|e| format!("{e}"));
+                    let _ = ui.send(UiMsg::KickOAuthDone(res));
                     ctx.request_repaint();
                 });
             }
