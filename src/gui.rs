@@ -5247,7 +5247,10 @@ async fn run_backend(
                                 tag: "hata",
                             }));
                         }
-                        p.wait_until_drained(&worker_cancel);
+                        if p.wait_until_drained(&worker_cancel) {
+                            // Reopen audio device on the next message after a stream stall.
+                            player = None;
+                        }
                     }
                     emit(UiMsg::Idle);
                     let _ = worker_overlay.send(OverlayEvent::new("idle", ""));

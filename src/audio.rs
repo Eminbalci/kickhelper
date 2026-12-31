@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -123,14 +123,30 @@ impl AudioPlayer {
         self.buffer.lock().unwrap().clear();
     }
 
-    pub fn wait_until_drained(&self, cancel: &AtomicBool) {
+    /// Waits until the audio callback drains the buffer, returning `true` if the output stream stalled
+    /// (so callers can reopen the device instead of deadlocking the TTS worker thread).
+    pub fn wait_until_drained(&self, cancel: &AtomicBool) -> bool {
+        let started = Instant::now();
+        let mut last_progress = started;
+        let mut last_len = self.buffer.lock().unwrap().len();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 self.clear();
-                return;
+                return false;
             }
-            if self.buffer.lock().unwrap().is_empty() {
-                return;
+            let cur_len = self.buffer.lock().unwrap().len();
+            if cur_len == 0 {
+                return false;
+            }
+            if cur_len < last_len {
+                last_len = cur_len;
+                last_progress = Instant::now();
+            } else if last_progress.elapsed() >= Duration::from_millis(600)
+                || started.elapsed() >= Duration::from_secs(30)
+            {
+                tracing::warn!("Audio output stream stalled with {cur_len} samples remaining; resetting device.");
+                self.clear();
+                return true;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
