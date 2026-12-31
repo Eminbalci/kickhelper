@@ -5351,10 +5351,12 @@ async fn run_backend(
                     ));
                     let clear_epoch = Arc::new(AtomicU64::new(0));
                     let mut last_read_user = settings_ref.lock().unwrap().read_username;
+                    let mut last_merge_on = settings_ref.lock().unwrap().merge_messages_enabled;
+                    let init_cooldown = if last_merge_on { 0.0 } else { cooldown };
                     let mut msg_filter = MessageFilter::new(
                         last_read_user,
                         max_chars,
-                        cooldown,
+                        init_cooldown,
                         ignored_users.clone(),
                         ignore_prefixes.clone(),
                     );
@@ -5566,12 +5568,14 @@ async fn run_backend(
                                     }
                                 }
 
-                                if current_read_user != last_read_user {
+                                if current_read_user != last_read_user || merge_on != last_merge_on {
                                     last_read_user = current_read_user;
+                                    last_merge_on = merge_on;
+                                    let eff_cd = if last_merge_on { 0.0 } else { cooldown };
                                     msg_filter = MessageFilter::new(
                                         last_read_user,
                                         max_chars,
-                                        cooldown,
+                                        eff_cd,
                                         ignored_users.clone(),
                                         ignore_prefixes.clone(),
                                     );

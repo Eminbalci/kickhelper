@@ -57,8 +57,8 @@ pub struct AppConfig {
     #[arg(long, env = "TTS_DELAY_SECONDS", default_value_t = 3.0)]
     pub delay_seconds: f64,
 
-    /// Per-user cooldown in seconds
-    #[arg(long, env = "TTS_USER_COOLDOWN_SECONDS", default_value_t = 2.0)]
+    /// Per-user cooldown in seconds (0 = read all consecutive messages)
+    #[arg(long, env = "TTS_USER_COOLDOWN_SECONDS", default_value_t = 0.0)]
     pub user_cooldown_seconds: f64,
 
     /// Comma-separated lowercase usernames to ignore
