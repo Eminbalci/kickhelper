@@ -195,7 +195,7 @@ pub fn parse_pusher_frame(raw: &str) -> Result<(String, Option<KickEvent>)> {
 
     if event == DELETE_EVENT {
         let data: Value = match frame.get("data") {
-            Some(Value::String(s)) => serde_json::from_str(s)?,
+            Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
             Some(v) => v.clone(),
             None => return Ok((event, None)),
         };

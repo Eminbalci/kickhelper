@@ -5252,6 +5252,7 @@ async fn run_backend(
                             player = None;
                         }
                     }
+                    worker_cancel.store(false, Ordering::Relaxed);
                     emit(UiMsg::Idle);
                     let _ = worker_overlay.send(OverlayEvent::new("idle", ""));
                     seed = seed.wrapping_add(1);
@@ -5458,7 +5459,17 @@ async fn run_backend(
                                 emit(UiMsg::StreamLive(live));
                             }
                             KickEvent::MessageDeleted { message_id } => {
-                                deleted_ids.lock().unwrap().insert(message_id);
+                                let mut ids = deleted_ids.lock().unwrap();
+                                if ids.len() > 500 {
+                                    ids.clear();
+                                }
+                                ids.insert(message_id);
+                                emit(UiMsg::Feed(FeedEntry {
+                                    kind: FeedKind::System,
+                                    user: "Sistem".to_string(),
+                                    text: "Bir mesaj silindi.".to_string(),
+                                    tag: "silme",
+                                }));
                             }
                             KickEvent::ChatroomClear => {
                                 clear_epoch.fetch_add(1, Ordering::Relaxed);
@@ -5867,10 +5878,17 @@ async fn run_backend(
                                             text: msg.content,
                                             tag: "okunacak",
                                         }));
-                                        let _ = tts_ref.try_send(TtsJob {
+                                        if let Err(err) = tts_ref.try_send(TtsJob {
                                             text: spoken,
                                             speed_mult,
-                                        });
+                                        }) {
+                                            emit(UiMsg::Feed(FeedEntry {
+                                                kind: FeedKind::Error,
+                                                user: "TTS".to_string(),
+                                                text: format!("TTS kuyrugu hatasi: {err}"),
+                                                tag: "hata",
+                                            }));
+                                        }
                                     } else {
                                         let deleted_ids = Arc::clone(&deleted_ids);
                                         let clear_epoch = Arc::clone(&clear_epoch);
@@ -5921,10 +5939,17 @@ async fn run_backend(
                                                 text: final_raw,
                                                 tag: "okunacak",
                                             }));
-                                            let _ = tts_ref.try_send(TtsJob {
+                                            if let Err(err) = tts_ref.try_send(TtsJob {
                                                 text: final_spoken,
                                                 speed_mult,
-                                            });
+                                            }) {
+                                                send(UiMsg::Feed(FeedEntry {
+                                                    kind: FeedKind::Error,
+                                                    user: "TTS".to_string(),
+                                                    text: format!("TTS kuyrugu hatasi: {err}"),
+                                                    tag: "hata",
+                                                }));
+                                            }
                                         });
                                     }
                                 } else {
