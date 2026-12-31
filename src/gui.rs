@@ -173,7 +173,6 @@ struct LiveSettings {
     muted: bool,
     vip_speed_mult: f32,
     tts_perms: RolePermissions,
-    merge_messages_enabled: bool,
     ducking_enabled: bool,
     ducking_level: f32,
     alerts_enabled: bool,
@@ -286,7 +285,6 @@ struct SavedSession {
     muted: bool,
     vip_speed_mult: f32,
     tts_perms: RolePermissions,
-    merge_messages_enabled: bool,
     ducking_enabled: bool,
     ducking_level: f32,
     alerts_enabled: bool,
@@ -374,7 +372,6 @@ impl Default for SavedSession {
             muted: false,
             vip_speed_mult: 1.15,
             tts_perms: RolePermissions::default(),
-            merge_messages_enabled: true,
             ducking_enabled: false,
             ducking_level: 0.35,
             alerts_enabled: true,
@@ -687,7 +684,6 @@ struct KickTtsApp {
     read_username: bool,
     muted: bool,
     tts_perms: RolePermissions,
-    merge_messages_enabled: bool,
     ducking_enabled: bool,
     ducking_level: f32,
     alerts_enabled: bool,
@@ -864,7 +860,6 @@ impl KickTtsApp {
             muted: saved.muted,
             vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
             tts_perms: saved.tts_perms,
-            merge_messages_enabled: saved.merge_messages_enabled,
             ducking_enabled: saved.ducking_enabled,
             ducking_level: saved.ducking_level.clamp(0.05, 0.95),
             alerts_enabled: saved.alerts_enabled,
@@ -987,7 +982,6 @@ impl KickTtsApp {
             read_username: saved.read_username,
             muted: saved.muted,
             tts_perms: saved.tts_perms,
-            merge_messages_enabled: saved.merge_messages_enabled,
             ducking_enabled: saved.ducking_enabled,
             ducking_level: saved.ducking_level.clamp(0.05, 0.95),
             alerts_enabled: saved.alerts_enabled,
@@ -1128,7 +1122,6 @@ impl KickTtsApp {
             muted: self.muted,
             vip_speed_mult: self.vip_speed_mult,
             tts_perms: self.tts_perms,
-            merge_messages_enabled: self.merge_messages_enabled,
             ducking_enabled: self.ducking_enabled,
             ducking_level: self.ducking_level,
             alerts_enabled: self.alerts_enabled,
@@ -1212,7 +1205,6 @@ impl KickTtsApp {
         self.muted = s.muted;
         self.vip_speed_mult = s.vip_speed_mult.clamp(0.5, 2.0);
         self.tts_perms = s.tts_perms;
-        self.merge_messages_enabled = s.merge_messages_enabled;
         self.ducking_enabled = s.ducking_enabled;
         self.ducking_level = s.ducking_level.clamp(0.05, 0.95);
         self.alerts_enabled = s.alerts_enabled;
@@ -1310,7 +1302,6 @@ impl KickTtsApp {
         s.muted = self.muted;
         s.vip_speed_mult = self.vip_speed_mult;
         s.tts_perms = self.tts_perms;
-        s.merge_messages_enabled = self.merge_messages_enabled;
         s.ducking_enabled = self.ducking_enabled;
         s.ducking_level = self.ducking_level;
         s.alerts_enabled = self.alerts_enabled;
@@ -2310,15 +2301,6 @@ impl KickTtsApp {
             ui.add_space(8.0);
             if ui
                 .checkbox(&mut self.read_username, "Gonderen kullanici adini oku")
-                .changed()
-            {
-                settings_changed = true;
-            }
-            if ui
-                .checkbox(
-                    &mut self.merge_messages_enabled,
-                    "Ardisik mesajlari tek cumlede birlestir",
-                )
                 .changed()
             {
                 settings_changed = true;
@@ -5346,17 +5328,12 @@ async fn run_backend(
 
                 chat_task = Some(tokio::spawn(async move {
                     let deleted_ids = Arc::new(Mutex::new(HashSet::<String>::new()));
-                    let pending_merges = Arc::new(Mutex::new(
-                        std::collections::HashMap::<String, (String, String, u64)>::new(),
-                    ));
                     let clear_epoch = Arc::new(AtomicU64::new(0));
                     let mut last_read_user = settings_ref.lock().unwrap().read_username;
-                    let mut last_merge_on = settings_ref.lock().unwrap().merge_messages_enabled;
-                    let init_cooldown = if last_merge_on { 0.0 } else { cooldown };
                     let mut msg_filter = MessageFilter::new(
                         last_read_user,
                         max_chars,
-                        init_cooldown,
+                        cooldown,
                         ignored_users.clone(),
                         ignore_prefixes.clone(),
                     );
@@ -5502,7 +5479,6 @@ async fn run_backend(
                                     delay,
                                     vip_mult,
                                     tts_perms,
-                                    merge_on,
                                     greeter_on,
                                     games_on,
                                     poll_sep,
@@ -5531,7 +5507,6 @@ async fn run_backend(
                                         s.delay_seconds,
                                         s.vip_speed_mult,
                                         s.tts_perms,
-                                        s.merge_messages_enabled,
                                         s.greeter_enabled,
                                         s.minigames_enabled,
                                         s.poll_separator.clone(),
@@ -5568,14 +5543,12 @@ async fn run_backend(
                                     }
                                 }
 
-                                if current_read_user != last_read_user || merge_on != last_merge_on {
+                                if current_read_user != last_read_user {
                                     last_read_user = current_read_user;
-                                    last_merge_on = merge_on;
-                                    let eff_cd = if last_merge_on { 0.0 } else { cooldown };
                                     msg_filter = MessageFilter::new(
                                         last_read_user,
                                         max_chars,
-                                        eff_cd,
+                                        cooldown,
                                         ignored_users.clone(),
                                         ignore_prefixes.clone(),
                                     );
@@ -5898,35 +5871,10 @@ async fn run_backend(
                                     } else {
                                         let deleted_ids = Arc::clone(&deleted_ids);
                                         let clear_epoch = Arc::clone(&clear_epoch);
-                                        let pending_merges = Arc::clone(&pending_merges);
                                         let epoch = clear_epoch.load(Ordering::Relaxed);
                                         let msg_id = msg.id.clone();
                                         let user = msg.username.clone();
-                                        let user_key = user.to_lowercase();
                                         let raw_content = msg.content.clone();
-                                        let merged_seq = if merge_on {
-                                            let mut pm = pending_merges.lock().unwrap();
-                                            let entry = pm.entry(user_key.clone()).or_insert((
-                                                String::new(),
-                                                String::new(),
-                                                0,
-                                            ));
-                                            if entry.0.is_empty() {
-                                                entry.0 = raw_content.clone();
-                                                entry.1 = spoken.clone();
-                                            } else {
-                                                entry.0 = format!("{}. {}", entry.0, raw_content);
-                                                entry.1 = if current_read_user {
-                                                    format!("{} \"{}\" dedi", user, entry.0)
-                                                } else {
-                                                    entry.0.clone()
-                                                };
-                                            }
-                                            entry.2 += 1;
-                                            Some(entry.2)
-                                        } else {
-                                            None
-                                        };
                                         let tts_ref = tts_ref.clone();
                                         let chat_ui = chat_ui.clone();
                                         let chat_ctx = chat_ctx.clone();
@@ -5938,7 +5886,6 @@ async fn run_backend(
                                                 chat_ctx.request_repaint();
                                             };
                                             if clear_epoch.load(Ordering::Relaxed) != epoch {
-                                                pending_merges.lock().unwrap().remove(&user_key);
                                                 send(UiMsg::Feed(FeedEntry {
                                                     kind: FeedKind::Deleted,
                                                     user,
@@ -5949,7 +5896,6 @@ async fn run_backend(
                                             }
                                             if let Some(ref id) = msg_id {
                                                 if deleted_ids.lock().unwrap().remove(id) {
-                                                    pending_merges.lock().unwrap().remove(&user_key);
                                                     send(UiMsg::Feed(FeedEntry {
                                                         kind: FeedKind::Deleted,
                                                         user,
@@ -5959,24 +5905,7 @@ async fn run_backend(
                                                     return;
                                                 }
                                             }
-                                            let (final_raw, final_spoken) =
-                                                if let Some(seq) = merged_seq {
-                                                    let mut pm = pending_merges.lock().unwrap();
-                                                    if let Some((_, _, cur_seq)) = pm.get(&user_key)
-                                                    {
-                                                        if *cur_seq != seq {
-                                                            // Newer message from same user will speak the merged text
-                                                            return;
-                                                        }
-                                                    }
-                                                    if let Some((r, s, _)) = pm.remove(&user_key) {
-                                                        (r, s)
-                                                    } else {
-                                                        return;
-                                                    }
-                                                } else {
-                                                    (raw_content, spoken)
-                                                };
+                                            let (final_raw, final_spoken) = (raw_content, spoken);
                                             if let Some(ref mid) = msg_id {
                                                 send(UiMsg::ChatMessageId {
                                                     key: format!("{user}|{final_raw}"),
