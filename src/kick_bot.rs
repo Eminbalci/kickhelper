@@ -484,7 +484,7 @@ pub async fn dispatch_command_action(
         if lower.starts_with(prefix) {
             let new_title = trimmed[prefix.len()..].trim();
             update_channel_stream(access_token, Some(new_title), None).await?;
-            return Ok(format!("Yayin basligi guncellendi: {new_title}"));
+            return Ok(format!("Yayın başlığı güncellendi: {new_title}"));
         }
     }
     for prefix in ["/oyun ", "/game ", "/kategori ", "/category "] {
@@ -492,7 +492,7 @@ pub async fn dispatch_command_action(
             let query = trimmed[prefix.len()..].trim();
             let (cat_id, cat_name) = search_category_id(access_token, query).await?;
             update_channel_stream(access_token, None, Some(cat_id)).await?;
-            return Ok(format!("Oyun/kategori degisti: {cat_name}"));
+            return Ok(format!("Oyun değişti: {cat_name}"));
         }
     }
     if lower.starts_with("/ban ") {
@@ -501,7 +501,7 @@ pub async fn dispatch_command_action(
         let user = parts.next().unwrap_or_default().trim();
         let reason = parts.next().map(str::trim);
         moderate_ban_or_timeout(access_token, broadcaster_id, user, None, reason).await?;
-        return Ok(format!("Kalici ban atildi: {user}"));
+        return Ok(format!("Kalıcı ban atıldı: {user}"));
     }
     if lower.starts_with("/timeout ") {
         let rest = trimmed["/timeout ".len()..].trim();
@@ -512,11 +512,11 @@ pub async fn dispatch_command_action(
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(5);
         moderate_ban_or_timeout(access_token, broadcaster_id, user, Some(mins), None).await?;
-        return Ok(format!("Timeout atildi ({mins} dk): {user}"));
+        return Ok(format!("{user} kullanıcısına {mins} dakika timeout atıldı."));
     }
 
     send_kick_chat_message(access_token, broadcaster_id, trimmed).await?;
-    Ok(format!("Chate gonderildi: {trimmed}"))
+    Ok(format!("Sohbete gönderildi: {trimmed}"))
 }
 
 #[cfg(test)]

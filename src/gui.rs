@@ -5005,12 +5005,21 @@ async fn run_backend(
             } => {
                 let ui = ui_tx.clone();
                 let ctx = ctx.clone();
+                let tts_ref = tts_tx.clone();
                 tokio::spawn(async move {
                     match dispatch_command_action(&token, broadcaster_id, &action).await {
                         Ok(msg) => {
+                            let _ = tts_ref.try_send(TtsJob {
+                                text: msg.clone(),
+                                speed_mult: 1.0,
+                            });
                             let _ = ui.send(UiMsg::ChatBotStatus(msg, false));
                         }
                         Err(err) => {
+                            let _ = tts_ref.try_send(TtsJob {
+                                text: "İşlem başarısız oldu.".to_string(),
+                                speed_mult: 1.0,
+                            });
                             let _ = ui.send(UiMsg::ChatBotStatus(format!("{err}"), true));
                         }
                     }
