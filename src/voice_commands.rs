@@ -84,13 +84,9 @@ fn compile_template(pattern: &str) -> Option<(Regex, Vec<String>)> {
                 let name = name.trim().to_string();
                 if !name.is_empty() {
                     placeholders.push(name);
-                    // Last placeholder may capture spaces only if needed; single token by default.
-                    let rest_has_more = end + 1 < chars.len();
-                    if rest_has_more {
-                        regex_str.push_str(r"(\S+)");
-                    } else {
-                        regex_str.push_str(r"(.+?)");
-                    }
+                    // Allow multi-word captures (e.g. "Minecraft oynuyoruz", "Counter-Strike 2").
+                    let _ = end;
+                    regex_str.push_str(r"(.+?)");
                     i = end + 1;
                     continue;
                 }
