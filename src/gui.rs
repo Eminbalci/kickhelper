@@ -5850,16 +5850,11 @@ async fn run_backend(
                                     }
                                 }
 
-                                if greeter_on {
-                                    if let Some(greet) =
-                                        greeter.maybe_greet(&msg.username, Instant::now())
-                                    {
-                                        let _ = tts_ref.try_send(TtsJob {
-                                            text: greet,
-                                            speed_mult: 1.0,
-                                        });
-                                    }
-                                }
+                                let pending_greet = if greeter_on {
+                                    greeter.maybe_greet(&msg.username, Instant::now())
+                                } else {
+                                    None
+                                };
 
                                 if !tts_perms.allows(&msg) {
                                     emit(UiMsg::Feed(FeedEntry {
@@ -5881,6 +5876,12 @@ async fn run_backend(
                                     msg_filter.process(&msg.username, &msg.content)
                                 {
                                     if delay <= 0.0 {
+                                        if let Some(greet) = pending_greet {
+                                            let _ = tts_ref.try_send(TtsJob {
+                                                text: greet,
+                                                speed_mult: 1.0,
+                                            });
+                                        }
                                         if let Some(ref mid) = msg.id {
                                             emit(UiMsg::ChatMessageId {
                                                 key: format!("{}|{}", msg.username, msg.content),
@@ -5957,6 +5958,12 @@ async fn run_backend(
                                                 text: final_raw,
                                                 tag: "okunacak",
                                             }));
+                                            if let Some(greet) = pending_greet {
+                                                let _ = tts_ref.try_send(TtsJob {
+                                                    text: greet,
+                                                    speed_mult: 1.0,
+                                                });
+                                            }
                                             if let Err(err) = tts_ref.try_send(TtsJob {
                                                 text: final_spoken,
                                                 speed_mult,
