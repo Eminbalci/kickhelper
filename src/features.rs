@@ -371,12 +371,9 @@ impl MiniGames {
 }
 
 fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let p_len = prefix.len();
-    if text.len() >= p_len && text[..p_len].eq_ignore_ascii_case(prefix) {
-        Some(&text[p_len..])
-    } else {
-        None
-    }
+    text.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &text[prefix.len()..])
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -506,6 +503,14 @@ mod tests {
         let t0 = Instant::now();
         assert_eq!(gr.maybe_greet("Ali", t0).as_deref(), Some("Hoş geldin Ali!"));
         assert_eq!(gr.maybe_greet("ali", t0 + Duration::from_secs(5)), None);
+    }
+
+    #[test]
+    fn strip_prefix_ci_handles_turkish_multibyte_chars() {
+        assert_eq!(strip_prefix_ci("!anket test", "!anket"), Some(" test"));
+        assert_eq!(strip_prefix_ci("aynı şekil", "!anket "), None);
+        assert_eq!(strip_prefix_ci("haa şöyle yala bakayım", "!anket "), None);
+        assert_eq!(strip_prefix_ci("şçğüıö", "!duello "), None);
     }
 
     #[test]
