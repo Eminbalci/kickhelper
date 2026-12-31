@@ -33,6 +33,7 @@ use crate::kick_bot::{
 use crate::obs_ws::send_obs_request;
 use crate::overlay::{OverlayEvent, OverlayGoal, OverlayPoll, run_overlay_server};
 use crate::shorts_export::{export_vertical_short, write_clip_sidecar};
+use crate::voice_commands::{VoiceCommandRule, match_voice_command};
 
 // Palette — refined dark studio look with Kick green accents
 const BG: Color32 = Color32::from_rgb(10, 12, 14);
@@ -267,6 +268,7 @@ struct SavedSession {
     obs_ws_password: String,
     minimize_to_tray: bool,
     custom_commands: Vec<CustomCommand>,
+    voice_commands: Vec<VoiceCommandRule>,
     chat_bot_enabled: bool,
     chat_bot_token: String,
     chat_bot_refresh_token: String,
@@ -343,6 +345,7 @@ impl Default for SavedSession {
             obs_ws_password: String::new(),
             minimize_to_tray: true,
             custom_commands: Vec::new(),
+            voice_commands: Vec::new(),
             chat_bot_enabled: false,
             chat_bot_token: String::new(),
             chat_bot_refresh_token: String::new(),
@@ -646,6 +649,12 @@ struct KickTtsApp {
     new_cmd_trigger: String,
     new_cmd_response: String,
     new_cmd_cooldown: u32,
+    voice_commands: Vec<VoiceCommandRule>,
+    new_vc_pattern: String,
+    new_vc_action: String,
+    vc_test_input: String,
+    vc_status: String,
+    vc_status_is_err: bool,
     chat_bot_enabled: bool,
     chat_bot_token: String,
     chat_bot_refresh_token: String,
@@ -902,6 +911,12 @@ impl KickTtsApp {
             new_cmd_trigger: String::new(),
             new_cmd_response: String::new(),
             new_cmd_cooldown: 5,
+            voice_commands: saved.voice_commands,
+            new_vc_pattern: String::new(),
+            new_vc_action: String::new(),
+            vc_test_input: String::new(),
+            vc_status: String::new(),
+            vc_status_is_err: false,
             chat_bot_enabled: saved.chat_bot_enabled,
             chat_bot_token: saved.chat_bot_token,
             chat_bot_refresh_token: saved.chat_bot_refresh_token,
@@ -996,6 +1011,7 @@ impl KickTtsApp {
             obs_ws_password: self.obs_ws_password.clone(),
             minimize_to_tray: self.minimize_to_tray,
             custom_commands: self.custom_commands.clone(),
+            voice_commands: self.voice_commands.clone(),
             chat_bot_enabled: self.chat_bot_enabled,
             chat_bot_token: self.chat_bot_token.clone(),
             chat_bot_refresh_token: self.chat_bot_refresh_token.clone(),
@@ -1075,6 +1091,7 @@ impl KickTtsApp {
         self.obs_ws_password = s.obs_ws_password;
         self.minimize_to_tray = s.minimize_to_tray;
         self.custom_commands = s.custom_commands;
+        self.voice_commands = s.voice_commands;
         self.chat_bot_enabled = s.chat_bot_enabled;
         self.chat_bot_token = s.chat_bot_token;
         self.chat_bot_refresh_token = s.chat_bot_refresh_token;
@@ -3622,6 +3639,127 @@ impl KickTtsApp {
                     self.sync_settings();
                     self.persist_session();
                 }
+            }
+        });
+
+        ui.add_space(12.0);
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "OZEL SES KOMUTLARI (BAN / TIMEOUT / CHAT)");
+            ui.label(
+                RichText::new("Sablon ornegi: banla {username} {sure}  ->  /ban {username} {sure}. Alttaki kutuda Win+H ile dikte edip Enter'a basabilirsin.")
+                    .size(11.0)
+                    .color(MUTED),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_vc_pattern)
+                        .hint_text("banla {username} {sure}")
+                        .margin(Margin::symmetric(8, 4))
+                        .desired_width((ui.available_width() - 74.0) * 0.5),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_vc_action)
+                        .hint_text("/ban {username} {sure}")
+                        .margin(Margin::symmetric(8, 4))
+                        .desired_width(ui.available_width() - 70.0),
+                );
+                if primary_button(ui, "Ekle", 62.0).clicked() {
+                    let pat = self.new_vc_pattern.trim().to_string();
+                    let act = self.new_vc_action.trim().to_string();
+                    if !pat.is_empty() && !act.is_empty() {
+                        self.voice_commands.push(VoiceCommandRule {
+                            pattern: pat,
+                            action: act,
+                            enabled: true,
+                        });
+                        self.new_vc_pattern.clear();
+                        self.new_vc_action.clear();
+                        self.persist_session();
+                    }
+                }
+            });
+            if !self.voice_commands.is_empty() {
+                ui.add_space(6.0);
+                let mut remove_vc: Option<usize> = None;
+                let mut vc_changed = false;
+                for (i, vc) in self.voice_commands.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut vc.enabled, "").changed() {
+                            vc_changed = true;
+                        }
+                        ui.label(RichText::new(&vc.pattern).strong().size(12.0).color(ACCENT));
+                        ui.label(RichText::new("->").size(12.0).color(MUTED));
+                        ui.label(RichText::new(&vc.action).size(12.0).color(TEXT));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Sil").clicked() {
+                                remove_vc = Some(i);
+                            }
+                        });
+                    });
+                }
+                if let Some(i) = remove_vc {
+                    self.voice_commands.remove(i);
+                    vc_changed = true;
+                }
+                if vc_changed {
+                    self.persist_session();
+                }
+            }
+            ui.add_space(8.0);
+            let mut run_vc = false;
+            ui.horizontal(|ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.vc_test_input)
+                        .hint_text("Sesli/yazili komut gir (ornek: banla ahmet 10)")
+                        .margin(Margin::symmetric(8, 5))
+                        .desired_width(ui.available_width() - 90.0),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    run_vc = true;
+                }
+                if primary_button(ui, "Calistir", 80.0).clicked() {
+                    run_vc = true;
+                }
+            });
+            if run_vc {
+                let spoken = self.vc_test_input.trim().to_string();
+                if let Some((_, expanded)) = match_voice_command(&self.voice_commands, &spoken) {
+                    match parse_broadcaster_id(&self.chat_bot_broadcaster_id) {
+                        Ok(bid) if !self.chat_bot_token.trim().is_empty() => {
+                            let _ = self.cmd_tx.send(BackendCmd::SendChatMessage {
+                                token: self.chat_bot_token.clone(),
+                                broadcaster_id: bid,
+                                text: expanded.clone(),
+                            });
+                            self.vc_status = format!("Gonderildi: {expanded}");
+                            self.vc_status_is_err = false;
+                            self.vc_test_input.clear();
+                        }
+                        _ => {
+                            self.vc_status = format!(
+                                "Eslesme: '{expanded}' — gondermek icin Kick ile giris yap."
+                            );
+                            self.vc_status_is_err = true;
+                        }
+                    }
+                } else {
+                    self.vc_status = format!("Eslesen ses komutu bulunamadi: '{spoken}'");
+                    self.vc_status_is_err = true;
+                }
+            }
+            if !self.vc_status.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(&self.vc_status)
+                        .size(11.5)
+                        .color(if self.vc_status_is_err {
+                            DANGER
+                        } else {
+                            ACCENT
+                        }),
+                );
             }
         });
 

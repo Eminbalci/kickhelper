@@ -184,7 +184,7 @@ pub async fn run_kick_oauth_login(client_id: &str, client_secret: &str) -> Resul
         "https://id.kick.com/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
         url_encode(cid),
         url_encode(OAUTH_REDIRECT_URI),
-        url_encode("chat:write user:read"),
+        url_encode("chat:write user:read moderation:ban moderation:chat_message:manage channel:read channel:write"),
         url_encode(&challenge),
         url_encode(&expected_state),
     );

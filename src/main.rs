@@ -14,6 +14,7 @@ mod kick_bot;
 mod obs_ws;
 mod overlay;
 mod shorts_export;
+mod voice_commands;
 mod voice_triggers;
 
 use std::collections::HashSet;
