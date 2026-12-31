@@ -2,4 +2,5 @@
 /models/
 /clips/
 last_session.json
+profiles/
 .env

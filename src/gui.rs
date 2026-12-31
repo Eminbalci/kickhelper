@@ -28,13 +28,13 @@ use crate::filter::MessageFilter;
 use crate::kick::{KickEvent, fetch_chatroom_id, fetch_is_live, listen_forever};
 use crate::kick_bot::{
     ChannelLiveStats, ChannelRewardInfo, OAUTH_REDIRECT_URI, OAuthTokens, create_channel_reward,
-    dispatch_command_action, fetch_channel_live_stats, list_channel_rewards, parse_broadcaster_id,
-    refresh_kick_token, run_kick_oauth_login, send_kick_chat_message,
+    delete_channel_reward, dispatch_command_action, fetch_channel_live_stats, list_channel_rewards,
+    parse_broadcaster_id, refresh_kick_token, run_kick_oauth_login, send_kick_chat_message,
 };
 use crate::obs_ws::{send_obs_request, send_obs_request_with_data};
 use crate::overlay::{OverlayEvent, OverlayGoal, OverlayPoll, run_overlay_server};
 use crate::shorts_export::{export_vertical_short, write_clip_sidecar};
-use crate::stt::{SttConfig, generate_clip_srt, record_mic_wav, transcribe_file};
+use crate::stt::{SttConfig, burn_subtitles_into_video, generate_clip_srt, record_mic_wav, transcribe_file};
 use crate::voice_commands::{VoiceCommandRule, default_voice_commands, match_voice_command};
 
 // Palette — refined dark studio look with Kick green accents
@@ -101,6 +101,8 @@ enum UiMsg {
     RewardsLoaded(Vec<ChannelRewardInfo>),
     SttTranscript(std::result::Result<String, String>),
     SrtStatus(String, bool),
+    TriggerPtt,
+    ChatMessageId { key: String, id: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +248,10 @@ enum BackendCmd {
         title: String,
         cost: u64,
         prompt: String,
+    },
+    DeleteReward {
+        token: String,
+        reward_id: String,
     },
     RunSttMic {
         cfg: SttConfig,
@@ -709,6 +715,7 @@ struct KickTtsApp {
     new_reminder_text: String,
     new_reminder_mins: u32,
     rewards: Vec<ChannelRewardInfo>,
+    chat_msg_ids: HashMap<String, String>,
     new_reward_title: String,
     new_reward_cost: u64,
     new_reward_prompt: String,
@@ -993,6 +1000,7 @@ impl KickTtsApp {
             new_reminder_text: String::new(),
             new_reminder_mins: 30,
             rewards: Vec::new(),
+            chat_msg_ids: HashMap::new(),
             new_reward_title: String::new(),
             new_reward_cost: 500,
             new_reward_prompt: String::new(),
@@ -1719,6 +1727,25 @@ impl KickTtsApp {
                         tag: "srt",
                     });
                 }
+                UiMsg::TriggerPtt => {
+                    if !self.stt_recording {
+                        self.stt_recording = true;
+                        self.stt_stop.store(false, Ordering::Relaxed);
+                        self.vc_status = "F7: Mikrofon dinleniyor (4 sn)...".to_string();
+                        self.vc_status_is_err = false;
+                        let _ = self.cmd_tx.send(BackendCmd::RunSttMic {
+                            cfg: self.stt_cfg.clone(),
+                            stop: Arc::clone(&self.stt_stop),
+                            max_secs: 4.0,
+                        });
+                    }
+                }
+                UiMsg::ChatMessageId { key, id } => {
+                    if self.chat_msg_ids.len() > 400 {
+                        self.chat_msg_ids.clear();
+                    }
+                    self.chat_msg_ids.insert(key, id);
+                }
                 UiMsg::ExportStatus(status, is_err) => {
                     self.clip_status = status;
                     self.clip_status_is_err = is_err;
@@ -1927,12 +1954,30 @@ impl eframe::App for KickTtsApp {
                             } else {
                                 format!(" • {}", self.live_stats.category_name)
                             };
-                            status_pill(
+                            let uptime = self
+                                .live_stats
+                                .started_at
+                                .as_deref()
+                                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                                .map(|dt| {
+                                    let secs = (chrono::Utc::now() - dt.with_timezone(&chrono::Utc))
+                                        .num_seconds()
+                                        .max(0);
+                                    format!(" • {}s{}d", secs / 3600, (secs % 3600) / 60)
+                                })
+                                .unwrap_or_default();
+                            let pill_resp = status_pill(
                                 ui,
-                                &format!("CANLI {} izleyici{cat}", self.live_stats.viewer_count),
+                                &format!(
+                                    "CANLI {} izleyici{cat}{uptime}",
+                                    self.live_stats.viewer_count
+                                ),
                                 DANGER,
                                 DANGER_DIM,
                             );
+                            if !self.live_stats.stream_title.is_empty() {
+                                let _ = pill_resp;
+                            }
                         }
                         ui.add_space(6.0);
                         if self.model_ready {
@@ -2393,6 +2438,18 @@ impl KickTtsApp {
                                                                 ),
                                                             },
                                                         );
+                                                    }
+                                                    let msg_key = format!("{}|{}", item.user, item.text);
+                                                    if let Some(mid) = self.chat_msg_ids.get(&msg_key) {
+                                                        if ui.small_button("Sil").clicked() {
+                                                            let _ = self.cmd_tx.send(
+                                                                BackendCmd::ExecuteBotAction {
+                                                                    token: self.chat_bot_token.clone(),
+                                                                    broadcaster_id: bid,
+                                                                    action: format!("/sil {mid}"),
+                                                                },
+                                                            );
+                                                        }
                                                     }
                                                 }
                                             }
@@ -4406,12 +4463,26 @@ impl KickTtsApp {
                     }
                 }
             });
+            let mut del_reward_id: Option<String> = None;
             for r in &self.rewards {
-                ui.label(
-                    RichText::new(format!("• {} ({} puan)", r.title, r.cost))
-                        .size(12.0)
-                        .color(TEXT),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("• {} ({} puan)", r.title, r.cost))
+                            .size(12.0)
+                            .color(TEXT),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Sil").clicked() {
+                            del_reward_id = Some(r.id.clone());
+                        }
+                    });
+                });
+            }
+            if let Some(rid) = del_reward_id {
+                let _ = self.cmd_tx.send(BackendCmd::DeleteReward {
+                    token: self.chat_bot_token.clone(),
+                    reward_id: rid,
+                });
             }
         });
 
@@ -4697,6 +4768,7 @@ async fn run_backend(
         .spawn(move || {
             let mut prev_mute = false;
             let mut prev_skip = false;
+            let mut prev_ptt = false;
             loop {
                 std::thread::sleep(Duration::from_millis(50));
                 let (mute_vk, skip_vk) = {
@@ -4705,6 +4777,7 @@ async fn run_backend(
                 };
                 let mute_now = is_key_down(mute_vk);
                 let skip_now = is_key_down(skip_vk);
+                let ptt_now = is_key_down(0x76); // F7 push-to-talk voice command
                 if mute_now && !prev_mute {
                     let _ = hk_ui.send(UiMsg::ToggleMute);
                     hk_ctx.request_repaint();
@@ -4715,8 +4788,13 @@ async fn run_backend(
                     let _ = hk_overlay.send(OverlayEvent::new("idle", ""));
                     hk_ctx.request_repaint();
                 }
+                if ptt_now && !prev_ptt {
+                    let _ = hk_ui.send(UiMsg::TriggerPtt);
+                    hk_ctx.request_repaint();
+                }
                 prev_mute = mute_now;
                 prev_skip = skip_now;
+                prev_ptt = ptt_now;
             }
         })
         .ok();
@@ -5371,6 +5449,12 @@ async fn run_backend(
                                     msg_filter.process(&msg.username, &msg.content)
                                 {
                                     if delay <= 0.0 {
+                                        if let Some(ref mid) = msg.id {
+                                            emit(UiMsg::ChatMessageId {
+                                                key: format!("{}|{}", msg.username, msg.content),
+                                                id: mid.clone(),
+                                            });
+                                        }
                                         emit(UiMsg::Feed(FeedEntry {
                                             kind: FeedKind::Chat,
                                             user: msg.username,
@@ -5433,8 +5517,8 @@ async fn run_backend(
                                                 }));
                                                 return;
                                             }
-                                            if let Some(id) = msg_id {
-                                                if deleted_ids.lock().unwrap().remove(&id) {
+                                            if let Some(ref id) = msg_id {
+                                                if deleted_ids.lock().unwrap().remove(id) {
                                                     pending_merges.lock().unwrap().remove(&user_key);
                                                     send(UiMsg::Feed(FeedEntry {
                                                         kind: FeedKind::Deleted,
@@ -5463,6 +5547,12 @@ async fn run_backend(
                                                 } else {
                                                     (raw_content, spoken)
                                                 };
+                                            if let Some(ref mid) = msg_id {
+                                                send(UiMsg::ChatMessageId {
+                                                    key: format!("{user}|{final_raw}"),
+                                                    id: mid.clone(),
+                                                });
+                                            }
                                             send(UiMsg::Feed(FeedEntry {
                                                 kind: FeedKind::Chat,
                                                 user,
@@ -5782,16 +5872,38 @@ async fn run_backend(
                     ctx.request_repaint();
                 });
             }
+            BackendCmd::DeleteReward { token, reward_id } => {
+                let ui = ui_tx.clone();
+                let ctx = ctx.clone();
+                tokio::spawn(async move {
+                    match delete_channel_reward(&token, &reward_id).await {
+                        Ok(()) => {
+                            let _ = ui.send(UiMsg::ChatBotStatus("Odul silindi.".to_string(), false));
+                            if let Ok(list) = list_channel_rewards(&token).await {
+                                let _ = ui.send(UiMsg::RewardsLoaded(list));
+                            }
+                        }
+                        Err(err) => {
+                            let _ = ui.send(UiMsg::ChatBotStatus(format!("{err}"), true));
+                        }
+                    }
+                    ctx.request_repaint();
+                });
+            }
             BackendCmd::GenerateSrt { cfg, video_path } => {
                 let ui = ui_tx.clone();
                 let ctx = ctx.clone();
                 tokio::spawn(async move {
                     match generate_clip_srt(&cfg, &video_path).await {
                         Ok(srt) => {
-                            let _ = ui.send(UiMsg::SrtStatus(
-                                format!("Altyazi hazir: {}", srt.display()),
-                                false,
-                            ));
+                            let msg = match burn_subtitles_into_video(&video_path, &srt) {
+                                Ok(sub_mp4) => format!(
+                                    "Altyazi + gomulu MP4 hazir: {}",
+                                    sub_mp4.display()
+                                ),
+                                Err(_) => format!("Altyazi hazir: {}", srt.display()),
+                            };
+                            let _ = ui.send(UiMsg::SrtStatus(msg, false));
                         }
                         Err(err) => {
                             let _ = ui.send(UiMsg::SrtStatus(format!("SRT hatasi: {err}"), true));

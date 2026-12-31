@@ -519,6 +519,33 @@ pub async fn create_channel_reward(
     Ok(())
 }
 
+/// Deletes a channel point reward via `DELETE /public/v1/channels/rewards/{id}`.
+pub async fn delete_channel_reward(access_token: &str, reward_id: &str) -> Result<()> {
+    let rid = reward_id.trim();
+    if rid.is_empty() {
+        bail!("Odul ID bos.");
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let url = format!(
+        "https://api.kick.com/public/v1/channels/rewards/{}",
+        url_encode(rid)
+    );
+    let resp = client
+        .delete(&url)
+        .bearer_auth(access_token.trim())
+        .header("Accept", "application/json")
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("Odul silinemedi (HTTP {status}): {body}");
+    }
+    Ok(())
+}
+
 /// Searches Kick categories by name and returns the top match `(id, name)`.
 pub async fn search_category_id(access_token: &str, query: &str) -> Result<(u64, String)> {
     let q = query.trim();

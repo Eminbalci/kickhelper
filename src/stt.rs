@@ -245,6 +245,41 @@ pub async fn generate_clip_srt(cfg: &SttConfig, video_path: &Path) -> Result<Pat
     Ok(srt_path)
 }
 
+/// Burns an `.srt` subtitle file into a video using `ffmpeg` and returns the output path.
+pub fn burn_subtitles_into_video(video_path: &Path, srt_path: &Path) -> Result<PathBuf> {
+    let stem = video_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("clip");
+    let out_path = video_path.with_file_name(format!("{stem}_sub.mp4"));
+    // ffmpeg subtitles filter requires forward slashes and escaped colons on Windows
+    let escaped_srt = srt_path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace(':', "\\:");
+    let vf = format!(
+        "subtitles='{escaped_srt}':force_style='Fontsize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=40'"
+    );
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-i"])
+        .arg(video_path)
+        .args(["-vf", &vf, "-c:a", "copy"])
+        .arg(&out_path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().context("ffmpeg hardsub calistirilamadi")?;
+    if !out.status.success() {
+        bail!(
+            "ffmpeg hardsub hatasi: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::SttConfig;
