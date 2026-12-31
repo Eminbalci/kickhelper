@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -404,6 +404,9 @@ pub async fn listen_forever(
                 } else {
                     let _ = write.send(Message::Text(sub_v1.to_string().into())).await;
                     info!("Subscribed to {channel_name} and chatrooms.{chatroom_id}");
+                    let mut keepalive = tokio::time::interval(Duration::from_secs(45));
+                    keepalive.tick().await; // consume immediate first tick
+                    let mut last_rx = Instant::now();
                     loop {
                         tokio::select! {
                             _ = shutdown.changed() => {
@@ -412,9 +415,22 @@ pub async fn listen_forever(
                                     return;
                                 }
                             }
+                            _ = keepalive.tick() => {
+                                if last_rx.elapsed() >= Duration::from_secs(120) {
+                                    warn!("Kick WebSocket idle for {:?}; forcing reconnect...", last_rx.elapsed());
+                                    let _ = write.close().await;
+                                    break;
+                                }
+                                let ping = json!({"event": "pusher:ping", "data": {}});
+                                if let Err(err) = write.send(Message::Text(ping.to_string().into())).await {
+                                    warn!("Kick WebSocket keepalive ping failed ({err}); reconnecting...");
+                                    break;
+                                }
+                            }
                             maybe_msg = read.next() => {
                                 match maybe_msg {
                                     Some(Ok(Message::Text(text))) => {
+                                        last_rx = Instant::now();
                                         info!("WS frame: {text}");
                                         match parse_pusher_frame(&text) {
                                             Ok((_event, Some(kick_ev))) => {
@@ -443,7 +459,9 @@ pub async fn listen_forever(
                                         warn!("Kick WebSocket closed; reconnecting...");
                                         break;
                                     }
-                                    Some(Ok(_)) => {}
+                                    Some(Ok(_)) => {
+                                        last_rx = Instant::now();
+                                    }
                                     Some(Err(err)) => {
                                         warn!("Kick WebSocket read error: {err}");
                                         break;
