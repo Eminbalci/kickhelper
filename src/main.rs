@@ -59,6 +59,9 @@ fn main() -> Result<()> {
     } else {
         tracing_subscriber::fmt().with_env_filter(env_filter).init();
     }
+    std::panic::set_hook(Box::new(|info| {
+        error!("PANIC: {info}");
+    }));
 
     let cfg = AppConfig::parse();
     cfg.validate()?;

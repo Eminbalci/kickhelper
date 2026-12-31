@@ -5352,6 +5352,9 @@ async fn run_backend(
                     let mut poll_epoch: u64 = 0;
 
                     let emit = |msg: UiMsg| {
+                        if let UiMsg::Feed(ref e) = msg {
+                            info!("FEED [{}] {}: {}", e.tag, e.user, e.text);
+                        }
                         let _ = chat_ui.send(msg);
                         chat_ctx.request_repaint();
                     };
@@ -5906,6 +5909,9 @@ async fn run_backend(
                                             tokio::time::sleep(Duration::from_secs_f64(delay))
                                                 .await;
                                             let send = |m: UiMsg| {
+                                                if let UiMsg::Feed(ref e) = m {
+                                                    info!("FEED [{}] {}: {}", e.tag, e.user, e.text);
+                                                }
                                                 let _ = chat_ui.send(m);
                                                 chat_ctx.request_repaint();
                                             };
@@ -5966,6 +5972,7 @@ async fn run_backend(
                             }
                         }
                     }
+                    warn!("chat_task loop exited for room {room_id}");
                 }));
 
                 info!("GUI connected to Kick chatroom {room_id}");
