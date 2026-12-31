@@ -567,6 +567,7 @@ fn build_tray_icon() -> (
         .with_tooltip("KickHelper")
         .with_icon(icon)
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(true)
         .build()
         .ok();
     (tray, Some(show_id), Some(mute_id), Some(quit_id))
@@ -1510,7 +1511,7 @@ impl eframe::App for KickTtsApp {
         while let Ok(ev) = tray_icon::TrayIconEvent::receiver().try_recv() {
             if matches!(
                 ev,
-                tray_icon::TrayIconEvent::Click {
+                tray_icon::TrayIconEvent::DoubleClick {
                     button: tray_icon::MouseButton::Left,
                     ..
                 }
