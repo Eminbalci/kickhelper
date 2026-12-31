@@ -114,6 +114,7 @@ struct RolePermissions {
     moderator: bool,
     vip: bool,
     subscriber: bool,
+    follower: bool,
     everyone: bool,
 }
 
@@ -124,6 +125,7 @@ impl Default for RolePermissions {
             moderator: true,
             vip: true,
             subscriber: true,
+            follower: true,
             everyone: true,
         }
     }
@@ -143,7 +145,15 @@ impl RolePermissions {
         if msg.is_subscriber && self.subscriber {
             return true;
         }
-        if !msg.is_broadcaster && !msg.is_moderator && !msg.is_vip && !msg.is_subscriber {
+        if msg.is_follower && self.follower {
+            return true;
+        }
+        if !msg.is_broadcaster
+            && !msg.is_moderator
+            && !msg.is_vip
+            && !msg.is_subscriber
+            && !msg.is_follower
+        {
             return self.everyone;
         }
         false
@@ -159,6 +169,7 @@ fn role_checkboxes(ui: &mut egui::Ui, label: &str, perms: &mut RolePermissions) 
         changed |= ui.checkbox(&mut perms.moderator, "Mod").changed();
         changed |= ui.checkbox(&mut perms.vip, "VIP/OG").changed();
         changed |= ui.checkbox(&mut perms.subscriber, "Abone").changed();
+        changed |= ui.checkbox(&mut perms.follower, "Takipci").changed();
         changed |= ui.checkbox(&mut perms.everyone, "Herkes").changed();
     });
     changed

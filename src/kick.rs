@@ -32,6 +32,7 @@ pub struct ChatMessage {
     pub is_broadcaster: bool,
     pub is_moderator: bool,
     pub is_vip: bool,
+    pub is_follower: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,7 +253,7 @@ pub fn parse_pusher_frame(raw: &str) -> Result<(String, Option<KickEvent>)> {
         return Ok((event, None));
     }
 
-    let (is_broadcaster, is_moderator, is_vip, is_subscriber) = sender
+    let (is_broadcaster, is_moderator, is_vip, is_subscriber, is_follower) = sender
         .get("identity")
         .and_then(|id| id.get("badges"))
         .and_then(Value::as_array)
@@ -261,6 +262,7 @@ pub fn parse_pusher_frame(raw: &str) -> Result<(String, Option<KickEvent>)> {
             let mut md = false;
             let mut vp = false;
             let mut sb = false;
+            let mut fl = false;
             for b in badges {
                 let t = b
                     .get("type")
@@ -271,12 +273,13 @@ pub fn parse_pusher_frame(raw: &str) -> Result<(String, Option<KickEvent>)> {
                     Some("moderator") => md = true,
                     Some("vip") | Some("og") => vp = true,
                     Some("subscriber") | Some("founder") => sb = true,
+                    Some("follower") => fl = true,
                     _ => {}
                 }
             }
-            (br, md, vp, sb)
+            (br, md, vp, sb, fl)
         })
-        .unwrap_or((false, false, false, false));
+        .unwrap_or((false, false, false, false, false));
 
     let is_privileged = is_broadcaster || is_moderator;
 
@@ -291,6 +294,7 @@ pub fn parse_pusher_frame(raw: &str) -> Result<(String, Option<KickEvent>)> {
             is_broadcaster,
             is_moderator,
             is_vip,
+            is_follower,
         })),
     ))
 }
@@ -516,6 +520,7 @@ mod tests {
                 is_broadcaster: false,
                 is_moderator: true,
                 is_vip: false,
+                is_follower: false,
             }))
         );
     }
@@ -538,6 +543,7 @@ mod tests {
                 is_broadcaster: false,
                 is_moderator: false,
                 is_vip: false,
+                is_follower: false,
             }))
         );
 
