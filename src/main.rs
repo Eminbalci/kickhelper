@@ -10,6 +10,7 @@ mod filter;
 mod frontend;
 mod gui;
 mod kick;
+mod obs_ws;
 mod overlay;
 mod shorts_export;
 mod voice_triggers;

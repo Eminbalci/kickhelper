@@ -25,6 +25,7 @@ use crate::features::{
 };
 use crate::filter::MessageFilter;
 use crate::kick::{KickEvent, fetch_chatroom_id, fetch_is_live, listen_forever};
+use crate::obs_ws::send_obs_request;
 use crate::overlay::{OverlayEvent, OverlayPoll, run_overlay_server};
 use crate::shorts_export::{export_vertical_short, write_clip_sidecar};
 
@@ -84,6 +85,7 @@ enum UiMsg {
     StreamLive(bool),
     FolderPicked { is_soundboard: bool, path: String },
     ToggleMute,
+    ObsStatus(String, bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +164,7 @@ struct LiveSettings {
     hype_enabled: bool,
     hype_threshold: usize,
     banned_words_csv: String,
+    blacklist_users_csv: String,
     soundboard_dir: String,
     soundboard_volume: f32,
     soundboard_cooldown_secs: u32,
@@ -184,6 +187,8 @@ enum BackendCmd {
     StartOverlay(u16),
     StopOverlay,
     OverlayAlert(OverlayEvent),
+    ObsSaveReplay { port: u16, password: String },
+    ObsStartReplay { port: u16, password: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -233,6 +238,11 @@ struct SavedSession {
     hype_enabled: bool,
     hype_threshold: u32,
     banned_words: String,
+    blacklist_users: String,
+    obs_ws_enabled: bool,
+    obs_ws_port: u16,
+    obs_ws_password: String,
+    minimize_to_tray: bool,
     soundboard_dir: String,
     soundboard_volume: f32,
     soundboard_cooldown_secs: u32,
@@ -290,6 +300,11 @@ impl Default for SavedSession {
             hype_enabled: true,
             hype_threshold: 8,
             banned_words: String::new(),
+            blacklist_users: String::new(),
+            obs_ws_enabled: false,
+            obs_ws_port: 4455,
+            obs_ws_password: String::new(),
+            minimize_to_tray: true,
             soundboard_dir: String::new(),
             soundboard_volume: 0.85,
             soundboard_cooldown_secs: 3,
@@ -462,6 +477,50 @@ fn spawn_folder_dialog(
 ) {
 }
 
+fn build_tray_icon() -> (
+    Option<tray_icon::TrayIcon>,
+    Option<tray_icon::menu::MenuId>,
+    Option<tray_icon::menu::MenuId>,
+    Option<tray_icon::menu::MenuId>,
+) {
+    use tray_icon::menu::{Menu, MenuItem};
+    use tray_icon::{Icon, TrayIconBuilder};
+
+    let size = 16u32;
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let border = x == 0 || y == 0 || x == size - 1 || y == size - 1;
+            if border {
+                rgba.extend_from_slice(&[10, 18, 8, 255]);
+            } else {
+                rgba.extend_from_slice(&[83, 252, 24, 255]);
+            }
+        }
+    }
+    let Ok(icon) = Icon::from_rgba(rgba, size, size) else {
+        return (None, None, None, None);
+    };
+    let menu = Menu::new();
+    let show_item = MenuItem::new("Goster", true, None);
+    let mute_item = MenuItem::new("TTS Sustur / Ac", true, None);
+    let quit_item = MenuItem::new("Cikis", true, None);
+    let _ = menu.append(&show_item);
+    let _ = menu.append(&mute_item);
+    let _ = menu.append(&quit_item);
+    let show_id = show_item.id().clone();
+    let mute_id = mute_item.id().clone();
+    let quit_id = quit_item.id().clone();
+
+    let tray = TrayIconBuilder::new()
+        .with_tooltip("KickHelper")
+        .with_icon(icon)
+        .with_menu(Box::new(menu))
+        .build()
+        .ok();
+    (tray, Some(show_id), Some(mute_id), Some(quit_id))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
     KickTts,
@@ -526,6 +585,16 @@ struct KickTtsApp {
     hype_enabled: bool,
     hype_threshold: u32,
     banned_words_csv: String,
+    blacklist_users_csv: String,
+    obs_ws_enabled: bool,
+    obs_ws_port: u16,
+    obs_ws_password: String,
+    minimize_to_tray: bool,
+    force_quit: bool,
+    tray_icon: Option<tray_icon::TrayIcon>,
+    tray_show_id: Option<tray_icon::menu::MenuId>,
+    tray_mute_id: Option<tray_icon::menu::MenuId>,
+    tray_quit_id: Option<tray_icon::menu::MenuId>,
     soundboard_dir: String,
     soundboard_volume: f32,
     soundboard_cooldown_secs: u32,
@@ -609,6 +678,7 @@ impl KickTtsApp {
             hype_enabled: saved.hype_enabled,
             hype_threshold: saved.hype_threshold.max(2) as usize,
             banned_words_csv: saved.banned_words.clone(),
+            blacklist_users_csv: saved.blacklist_users.clone(),
             soundboard_dir: saved.soundboard_dir.clone(),
             soundboard_volume: saved.soundboard_volume.clamp(0.0, 2.0),
             soundboard_cooldown_secs: saved.soundboard_cooldown_secs.min(60),
@@ -690,6 +760,7 @@ impl KickTtsApp {
         let clip_output_text = clip_cfg.output_dir.to_string_lossy().to_string();
         let clip_engine = ClipRecorderEngine::new(clip_cfg.clone());
         clip_engine.load_recent_clips_from_disk(10);
+        let (tray_icon, tray_show_id, tray_mute_id, tray_quit_id) = build_tray_icon();
 
         Self {
             tab: ActiveTab::KickTts,
@@ -743,6 +814,16 @@ impl KickTtsApp {
             hype_enabled: saved.hype_enabled,
             hype_threshold: saved.hype_threshold.clamp(2, 50),
             banned_words_csv: saved.banned_words,
+            blacklist_users_csv: saved.blacklist_users,
+            obs_ws_enabled: saved.obs_ws_enabled,
+            obs_ws_port: saved.obs_ws_port,
+            obs_ws_password: saved.obs_ws_password,
+            minimize_to_tray: saved.minimize_to_tray,
+            force_quit: false,
+            tray_icon,
+            tray_show_id,
+            tray_mute_id,
+            tray_quit_id,
             soundboard_items: scan_soundboard_dir(&saved.soundboard_dir),
             soundboard_dir: saved.soundboard_dir,
             soundboard_volume: saved.soundboard_volume.clamp(0.0, 2.0),
@@ -809,6 +890,11 @@ impl KickTtsApp {
             hype_enabled: self.hype_enabled,
             hype_threshold: self.hype_threshold,
             banned_words: self.banned_words_csv.clone(),
+            blacklist_users: self.blacklist_users_csv.clone(),
+            obs_ws_enabled: self.obs_ws_enabled,
+            obs_ws_port: self.obs_ws_port,
+            obs_ws_password: self.obs_ws_password.clone(),
+            minimize_to_tray: self.minimize_to_tray,
             soundboard_dir: self.soundboard_dir.trim().to_string(),
             soundboard_volume: self.soundboard_volume,
             soundboard_cooldown_secs: self.soundboard_cooldown_secs,
@@ -869,6 +955,11 @@ impl KickTtsApp {
         self.hype_enabled = s.hype_enabled;
         self.hype_threshold = s.hype_threshold.clamp(2, 50);
         self.banned_words_csv = s.banned_words;
+        self.blacklist_users_csv = s.blacklist_users;
+        self.obs_ws_enabled = s.obs_ws_enabled;
+        self.obs_ws_port = s.obs_ws_port;
+        self.obs_ws_password = s.obs_ws_password;
+        self.minimize_to_tray = s.minimize_to_tray;
         self.soundboard_dir = s.soundboard_dir;
         self.soundboard_items = scan_soundboard_dir(&self.soundboard_dir);
         self.soundboard_volume = s.soundboard_volume.clamp(0.0, 2.0);
@@ -912,6 +1003,7 @@ impl KickTtsApp {
         s.hype_enabled = self.hype_enabled;
         s.hype_threshold = self.hype_threshold as usize;
         s.banned_words_csv = self.banned_words_csv.clone();
+        s.blacklist_users_csv = self.blacklist_users_csv.clone();
         s.soundboard_dir = self.soundboard_dir.trim().to_string();
         s.soundboard_volume = self.soundboard_volume;
         s.soundboard_cooldown_secs = self.soundboard_cooldown_secs;
@@ -931,6 +1023,21 @@ impl KickTtsApp {
     }
 
     fn save_clip_with_sidecar(&mut self, reason: &str) -> Result<crate::clip_recorder::SavedClipInfo> {
+        if self.obs_ws_enabled {
+            let _ = self.cmd_tx.send(BackendCmd::ObsSaveReplay {
+                port: self.obs_ws_port,
+                password: self.obs_ws_password.clone(),
+            });
+            self.clip_status = format!("OBS Replay Buffer kaydediliyor ({reason})...");
+            self.clip_status_is_err = false;
+            self.push_feed(FeedEntry {
+                kind: FeedKind::System,
+                user: "OBS".to_string(),
+                text: format!("Replay Buffer komutu gonderildi ({reason})."),
+                tag: "klip",
+            });
+            return Err(anyhow::anyhow!("OBS Replay Buffer kullaniliyor"));
+        }
         let info = self.clip_engine.save_instant_replay_with_reason(reason)?;
         let recent_chat: Vec<_> = {
             let mut st = self.stats.lock().unwrap();
@@ -975,8 +1082,10 @@ impl KickTtsApp {
                     });
                 }
                 Err(err) => {
-                    self.clip_status = format!("Klip hatasi: {err}");
-                    self.clip_status_is_err = true;
+                    if !self.obs_ws_enabled {
+                        self.clip_status = format!("Klip hatasi: {err}");
+                        self.clip_status_is_err = true;
+                    }
                 }
             }
         }
@@ -1067,6 +1176,20 @@ impl KickTtsApp {
                         tag: "tus",
                     });
                 }
+                UiMsg::ObsStatus(status, is_err) => {
+                    self.clip_status = status.clone();
+                    self.clip_status_is_err = is_err;
+                    self.push_feed(FeedEntry {
+                        kind: if is_err {
+                            FeedKind::Error
+                        } else {
+                            FeedKind::System
+                        },
+                        user: "OBS".to_string(),
+                        text: status,
+                        tag: "obs",
+                    });
+                }
                 UiMsg::ExportStatus(status, is_err) => {
                     self.clip_status = status;
                     self.clip_status_is_err = is_err;
@@ -1137,8 +1260,12 @@ impl KickTtsApp {
                                 });
                             }
                             Err(err) => {
-                                self.clip_status = format!("Klip hatasi: {err}");
-                                self.clip_status_is_err = true;
+                                if !self.obs_ws_enabled {
+                                    self.clip_status = format!("Klip hatasi: {err}");
+                                    self.clip_status_is_err = true;
+                                } else {
+                                    self.last_chat_clip = Some(Instant::now());
+                                }
                             }
                         }
                     } else {
@@ -1155,6 +1282,48 @@ impl KickTtsApp {
 impl eframe::App for KickTtsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_ui_events();
+        let ctx = ui.ctx().clone();
+
+        // System tray menu & click events
+        while let Ok(ev) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+            if self.tray_show_id.as_ref() == Some(&ev.id) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            } else if self.tray_mute_id.as_ref() == Some(&ev.id) {
+                self.muted = !self.muted;
+                self.sync_settings();
+                self.persist_session();
+            } else if self.tray_quit_id.as_ref() == Some(&ev.id) {
+                self.force_quit = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        while let Ok(ev) = tray_icon::TrayIconEvent::receiver().try_recv() {
+            if matches!(
+                ev,
+                tray_icon::TrayIconEvent::Click {
+                    button: tray_icon::MouseButton::Left,
+                    ..
+                }
+            ) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+
+        // Minimize to tray on close request
+        if ctx.input(|i| i.viewport().close_requested()) && self.minimize_to_tray && !self.force_quit
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
+        if self.tray_icon.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+
         let mut settings_changed = false;
 
         // Top header bar
@@ -1563,6 +1732,7 @@ impl KickTtsApp {
                         "Sol panelden Kick kanalina baglan veya 'Hizli Ses Testi' ile EMA Lightning'i dene.",
                     );
                 }
+                let mut mute_user_req: Option<String> = None;
                 for item in &self.feed {
                     let (user_color, tag_bg, bg_color) = match item.kind {
                         FeedKind::Chat => (ACCENT, ACCENT_DIM, CARD),
@@ -1599,6 +1769,12 @@ impl KickTtsApp {
                                                         .color(user_color),
                                                 );
                                             });
+                                        if matches!(item.kind, FeedKind::Chat) {
+                                            ui.add_space(4.0);
+                                            if ui.small_button("Sustur").clicked() {
+                                                mute_user_req = Some(item.user.clone());
+                                            }
+                                        }
                                     },
                                 );
                             });
@@ -1606,6 +1782,31 @@ impl KickTtsApp {
                             ui.label(RichText::new(&item.text).size(13.0).color(TEXT));
                         });
                     ui.add_space(6.0);
+                }
+                if let Some(target_user) = mute_user_req {
+                    let needle = target_user.trim().to_lowercase();
+                    if !needle.is_empty() {
+                        let exists = self
+                            .blacklist_users_csv
+                            .split(',')
+                            .any(|u| u.trim().to_lowercase() == needle);
+                        if !exists {
+                            if self.blacklist_users_csv.trim().is_empty() {
+                                self.blacklist_users_csv = needle.clone();
+                            } else {
+                                self.blacklist_users_csv =
+                                    format!("{}, {}", self.blacklist_users_csv.trim(), needle);
+                            }
+                            self.sync_settings();
+                            self.persist_session();
+                            self.push_feed(FeedEntry {
+                                kind: FeedKind::System,
+                                user: "Kara Liste".to_string(),
+                                text: format!("{target_user} susturuldu (TTS + Soundboard)."),
+                                tag: "engel",
+                            });
+                        }
+                    }
                 }
             });
     }
@@ -1638,8 +1839,10 @@ impl KickTtsApp {
                                 self.clip_status_is_err = false;
                             }
                             Err(err) => {
-                                self.clip_status = err.to_string();
-                                self.clip_status_is_err = true;
+                                if !self.obs_ws_enabled {
+                                    self.clip_status = err.to_string();
+                                    self.clip_status_is_err = true;
+                                }
                             }
                         }
                     }
@@ -1661,8 +1864,10 @@ impl KickTtsApp {
                                 self.clip_status_is_err = false;
                             }
                             Err(err) => {
-                                self.clip_status = err.to_string();
-                                self.clip_status_is_err = true;
+                                if !self.obs_ws_enabled {
+                                    self.clip_status = err.to_string();
+                                    self.clip_status_is_err = true;
+                                }
                             }
                         }
                     }
@@ -1995,6 +2200,63 @@ impl KickTtsApp {
                     });
                 });
             }
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "OBS REPLAY BUFFER (WEBSOCKET)");
+            if ui
+                .checkbox(
+                    &mut self.obs_ws_enabled,
+                    "Klipleri dogrudan OBS Replay Buffer ile kaydet",
+                )
+                .changed()
+            {
+                self.persist_session();
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Port").size(12.0).color(MUTED));
+                let mut port_val = self.obs_ws_port as u32;
+                if ui
+                    .add(egui::DragValue::new(&mut port_val).range(1..=65535))
+                    .changed()
+                {
+                    self.obs_ws_port = port_val as u16;
+                    self.persist_session();
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new("Sifre").size(12.0).color(MUTED));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.obs_ws_password)
+                            .password(true)
+                            .hint_text("opsiyonel")
+                            .margin(Margin::symmetric(8, 4))
+                            .desired_width(ui.available_width()),
+                    )
+                    .changed()
+                {
+                    self.persist_session();
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let half_w = (ui.available_width() - 8.0) * 0.5;
+                if primary_button(ui, "Replay Kaydet", half_w).clicked() {
+                    let _ = self.cmd_tx.send(BackendCmd::ObsSaveReplay {
+                        port: self.obs_ws_port,
+                        password: self.obs_ws_password.clone(),
+                    });
+                }
+                if secondary_button(ui, "Replay Baslat", half_w).clicked() {
+                    let _ = self.cmd_tx.send(BackendCmd::ObsStartReplay {
+                        port: self.obs_ws_port,
+                        password: self.obs_ws_password.clone(),
+                    });
+                }
+            });
         });
 
         ui.add_space(10.0);
@@ -2506,6 +2768,30 @@ impl KickTtsApp {
                 .changed()
             {
                 changed = true;
+                self.persist_session();
+            }
+            ui.add_space(8.0);
+            field_label_with_hint(ui, "Kara Liste (Susturulanlar)", "Virgulle ayir");
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.blacklist_users_csv)
+                        .hint_text("ornek: spammer1, troll2")
+                        .margin(Margin::symmetric(8, 6))
+                        .desired_width(f32::INFINITY),
+                )
+                .changed()
+            {
+                changed = true;
+                self.persist_session();
+            }
+            ui.add_space(6.0);
+            if ui
+                .checkbox(
+                    &mut self.minimize_to_tray,
+                    "Kapatinca sistem tepsisine kucult",
+                )
+                .changed()
+            {
                 self.persist_session();
             }
         });
@@ -3310,6 +3596,7 @@ async fn run_backend(
                                     hype_on,
                                     hype_thresh,
                                     banned_csv,
+                                    blacklist_csv,
                                     sb_dir,
                                     sb_vol,
                                     sb_cooldown,
@@ -3332,6 +3619,7 @@ async fn run_backend(
                                         s.hype_enabled,
                                         s.hype_threshold,
                                         s.banned_words_csv.clone(),
+                                        s.blacklist_users_csv.clone(),
                                         s.soundboard_dir.clone(),
                                         s.soundboard_volume,
                                         s.soundboard_cooldown_secs,
@@ -3364,6 +3652,21 @@ async fn run_backend(
                                         ignored_users.clone(),
                                         ignore_prefixes.clone(),
                                     );
+                                }
+
+                                let sender_lc = msg.username.trim().to_lowercase();
+                                let is_blacklisted = blacklist_csv
+                                    .split(',')
+                                    .map(|u| u.trim().to_lowercase())
+                                    .any(|u| !u.is_empty() && u == sender_lc);
+                                if is_blacklisted {
+                                    emit(UiMsg::Feed(FeedEntry {
+                                        kind: FeedKind::Filtered,
+                                        user: msg.username,
+                                        text: msg.content,
+                                        tag: "kara liste",
+                                    }));
+                                    continue;
                                 }
 
                                 let banned = BannedWordFilter::from_csv(&banned_csv);
@@ -3772,6 +4075,42 @@ async fn run_backend(
                     send_ui(UiMsg::ExportStatus(ev.text.clone(), is_err));
                 }
                 let _ = overlay_tx.send(ev);
+            }
+            BackendCmd::ObsSaveReplay { port, password } => {
+                let ui = ui_tx.clone();
+                let ctx = ctx.clone();
+                tokio::spawn(async move {
+                    match send_obs_request(port, &password, "SaveReplayBuffer").await {
+                        Ok(()) => {
+                            let _ = ui.send(UiMsg::ObsStatus(
+                                "OBS Replay Buffer kaydedildi.".to_string(),
+                                false,
+                            ));
+                        }
+                        Err(err) => {
+                            let _ = ui.send(UiMsg::ObsStatus(format!("{err}"), true));
+                        }
+                    }
+                    ctx.request_repaint();
+                });
+            }
+            BackendCmd::ObsStartReplay { port, password } => {
+                let ui = ui_tx.clone();
+                let ctx = ctx.clone();
+                tokio::spawn(async move {
+                    match send_obs_request(port, &password, "StartReplayBuffer").await {
+                        Ok(()) => {
+                            let _ = ui.send(UiMsg::ObsStatus(
+                                "OBS Replay Buffer baslatildi.".to_string(),
+                                false,
+                            ));
+                        }
+                        Err(err) => {
+                            let _ = ui.send(UiMsg::ObsStatus(format!("{err}"), true));
+                        }
+                    }
+                    ctx.request_repaint();
+                });
             }
         }
     }
