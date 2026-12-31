@@ -5218,6 +5218,7 @@ async fn run_backend(
                         None
                     };
                     worker_cancel.store(false, Ordering::Relaxed);
+                    info!("TTS start: {}", job.text);
                     emit(UiMsg::Speaking(job.text.clone()));
                     let _ = worker_overlay.send(OverlayEvent::new("tts", job.text.clone()));
                     if let Some(ref p) = player {
@@ -5247,7 +5248,9 @@ async fn run_backend(
                                 tag: "hata",
                             }));
                         }
-                        if p.wait_until_drained(&worker_cancel) {
+                        let stalled = p.wait_until_drained(&worker_cancel);
+                        info!("TTS done (stalled={stalled}): {}", job.text);
+                        if stalled {
                             // Reopen audio device on the next message after a stream stall.
                             player = None;
                         }

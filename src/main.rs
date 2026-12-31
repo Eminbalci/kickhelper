@@ -38,9 +38,27 @@ use crate::kick::{KickEvent, fetch_chatroom_id, listen_forever};
 fn main() -> Result<()> {
     let _ = dotenvy::dotenv();
 
+    let log_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("kickhelper.log")))
+        .unwrap_or_else(|| std::path::PathBuf::from("kickhelper.log"));
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .ok();
+
     let env_filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,ort::logging=warn"));
-    tracing_subscriber::fmt().with_env_filter(env_filter).init();
+    if let Some(file) = log_file {
+        tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .with_ansi(false)
+            .with_writer(Mutex::new(file))
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+    }
 
     let cfg = AppConfig::parse();
     cfg.validate()?;
