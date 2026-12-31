@@ -2090,7 +2090,20 @@ impl eframe::App for KickTtsApp {
             .show(ui, |ui| match self.tab {
                 ActiveTab::KickTts => self.render_tts_main(ui),
                 ActiveTab::Clipper => self.render_clipper_main(ui),
-                ActiveTab::Growth => self.render_growth_main(ui),
+                ActiveTab::Growth => {
+                    ui.spacing_mut().scroll.floating = false;
+                    ui.spacing_mut().scroll.bar_width = 8.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt("growth_main_scroll")
+                        .auto_shrink([false, false])
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                        )
+                        .show(ui, |ui| {
+                            self.render_growth_main(ui);
+                            ui.add_space(16.0);
+                        });
+                }
             });
 
         if settings_changed {
