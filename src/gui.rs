@@ -21,8 +21,8 @@ use crate::clip_recorder::{
 use crate::config::AppConfig;
 use crate::ema::{EmaEngine, ensure_models_downloaded};
 use crate::features::{
-    BannedWordFilter, CustomCommand, FirstTimeGreeter, HypeDetector, MiniGames, PollState,
-    StreamReminder, StreamStats,
+    AlertActionConfig, BannedWordFilter, CustomCommand, FirstTimeGreeter, HypeDetector, MiniGames,
+    PollState, StreamReminder, StreamStats,
 };
 use crate::filter::MessageFilter;
 use crate::kick::{KickEvent, fetch_chatroom_id, fetch_is_live, listen_forever};
@@ -177,6 +177,8 @@ struct LiveSettings {
     ducking_enabled: bool,
     ducking_level: f32,
     alerts_enabled: bool,
+    follow_alert: AlertActionConfig,
+    sub_alert: AlertActionConfig,
     greeter_enabled: bool,
     minigames_enabled: bool,
     poll_separator: String,
@@ -311,6 +313,8 @@ struct SavedSession {
     clip_on_chat_command: bool,
     auto_buffer_on_live: bool,
     // Growth settings
+    follow_alert: AlertActionConfig,
+    sub_alert: AlertActionConfig,
     greeter_enabled: bool,
     minigames_enabled: bool,
     poll_separator: String,
@@ -395,6 +399,18 @@ impl Default for SavedSession {
             app_audio_rules: Vec::new(),
             clip_on_chat_command: true,
             auto_buffer_on_live: true,
+            follow_alert: AlertActionConfig {
+                sfx_file: String::new(),
+                tts_template: "Takip için teşekkürler! {text}".to_string(),
+                play_mode: "once".to_string(),
+                delay_secs: 1.5,
+            },
+            sub_alert: AlertActionConfig {
+                sfx_file: String::new(),
+                tts_template: "Abonelik için çok teşekkürler! {text}".to_string(),
+                play_mode: "once".to_string(),
+                delay_secs: 1.5,
+            },
             greeter_enabled: true,
             minigames_enabled: true,
             poll_separator: ",,".to_string(),
@@ -703,6 +719,8 @@ struct KickTtsApp {
     overlay_running: bool,
     overlay_status: String,
     vip_speed_mult: f32,
+    follow_alert: AlertActionConfig,
+    sub_alert: AlertActionConfig,
     greeter_enabled: bool,
     minigames_enabled: bool,
     poll_separator: String,
@@ -850,6 +868,8 @@ impl KickTtsApp {
             ducking_enabled: saved.ducking_enabled,
             ducking_level: saved.ducking_level.clamp(0.05, 0.95),
             alerts_enabled: saved.alerts_enabled,
+            follow_alert: saved.follow_alert.clone(),
+            sub_alert: saved.sub_alert.clone(),
             greeter_enabled: saved.greeter_enabled,
             minigames_enabled: saved.minigames_enabled,
             poll_separator: saved.poll_separator.clone(),
@@ -996,6 +1016,8 @@ impl KickTtsApp {
             overlay_running: false,
             overlay_status: "Kapali".to_string(),
             vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
+            follow_alert: saved.follow_alert,
+            sub_alert: saved.sub_alert,
             greeter_enabled: saved.greeter_enabled,
             minigames_enabled: saved.minigames_enabled,
             poll_separator: saved.poll_separator.clone(),
@@ -1131,6 +1153,8 @@ impl KickTtsApp {
             app_audio_rules: self.clip_cfg.app_audio_rules.clone(),
             clip_on_chat_command: self.clip_on_chat_command,
             auto_buffer_on_live: self.auto_buffer_on_live,
+            follow_alert: self.follow_alert.clone(),
+            sub_alert: self.sub_alert.clone(),
             greeter_enabled: self.greeter_enabled,
             minigames_enabled: self.minigames_enabled,
             poll_separator: self.poll_separator.trim().to_string(),
@@ -1218,6 +1242,8 @@ impl KickTtsApp {
         self.clip_cfg.app_audio_rules = s.app_audio_rules;
         self.clip_on_chat_command = s.clip_on_chat_command;
         self.auto_buffer_on_live = s.auto_buffer_on_live;
+        self.follow_alert = s.follow_alert;
+        self.sub_alert = s.sub_alert;
         self.greeter_enabled = s.greeter_enabled;
         self.minigames_enabled = s.minigames_enabled;
         self.poll_separator = s.poll_separator;
@@ -1288,6 +1314,8 @@ impl KickTtsApp {
         s.ducking_enabled = self.ducking_enabled;
         s.ducking_level = self.ducking_level;
         s.alerts_enabled = self.alerts_enabled;
+        s.follow_alert = self.follow_alert.clone();
+        s.sub_alert = self.sub_alert.clone();
         s.greeter_enabled = self.greeter_enabled;
         s.minigames_enabled = self.minigames_enabled;
         s.poll_separator = self.poll_separator.trim().to_string();
@@ -4640,6 +4668,164 @@ impl KickTtsApp {
         ui.add_space(12.0);
 
         card_frame().show(ui, |ui| {
+            section_title(ui, "TAKIP & ABONE SES + TTS BILDIRIM AYARI");
+            let mut alert_changed = false;
+            let sb_items = self.soundboard_items.clone();
+            let sb_dir = self.soundboard_dir.clone();
+            let sb_dev = self
+                .soundboard_device
+                .or(self.selected_device_idx)
+                .map(|i| i.to_string());
+            let sb_vol = self.soundboard_volume;
+            let sfx_cancel = Arc::clone(&self.sfx_cancel);
+            let cmd_tx = self.cmd_tx.clone();
+
+            let mut render_alert_row =
+                |ui: &mut egui::Ui, label: &str, id_salt: &str, cfg: &mut AlertActionConfig, sample: &str| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(label).strong().size(12.5).color(ACCENT));
+                        egui::ComboBox::from_id_salt(format!("{id_salt}_sfx"))
+                            .selected_text(if cfg.sfx_file.is_empty() {
+                                "Ses: Yok".to_string()
+                            } else {
+                                format!("Ses: {}", cfg.sfx_file)
+                            })
+                            .width(135.0)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_value(&mut cfg.sfx_file, String::new(), "Yok")
+                                    .changed()
+                                {
+                                    alert_changed = true;
+                                }
+                                for (cmd, _) in &sb_items {
+                                    if ui
+                                        .selectable_value(&mut cfg.sfx_file, cmd.clone(), cmd)
+                                        .changed()
+                                    {
+                                        alert_changed = true;
+                                    }
+                                }
+                            });
+                        egui::ComboBox::from_id_salt(format!("{id_salt}_mode"))
+                            .selected_text(if cfg.play_mode == "ayni_anda" {
+                                "Ayni Anda"
+                            } else {
+                                "Once Ses"
+                            })
+                            .width(96.0)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_value(
+                                        &mut cfg.play_mode,
+                                        "once".to_string(),
+                                        "Once Ses",
+                                    )
+                                    .changed()
+                                {
+                                    alert_changed = true;
+                                }
+                                if ui
+                                    .selectable_value(
+                                        &mut cfg.play_mode,
+                                        "ayni_anda".to_string(),
+                                        "Ayni Anda",
+                                    )
+                                    .changed()
+                                {
+                                    alert_changed = true;
+                                }
+                            });
+                        if cfg.play_mode != "ayni_anda" {
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut cfg.delay_secs)
+                                        .range(0.0..=15.0)
+                                        .speed(0.1)
+                                        .suffix("s"),
+                                )
+                                .changed()
+                            {
+                                alert_changed = true;
+                            }
+                        }
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut cfg.tts_template)
+                                    .hint_text("Takip icin tesekkurler! {text}")
+                                    .margin(Margin::symmetric(8, 3))
+                                    .desired_width((ui.available_width() - 68.0).max(120.0)),
+                            )
+                            .changed()
+                        {
+                            alert_changed = true;
+                        }
+                        if secondary_button(ui, "Test", 58.0).clicked() {
+                            let mut played_sfx = false;
+                            if !cfg.sfx_file.is_empty() && !sb_dir.is_empty() {
+                                if let Some((_, p)) =
+                                    sb_items.iter().find(|(c, _)| c == &cfg.sfx_file)
+                                {
+                                    play_audio_async(
+                                        p.clone(),
+                                        sb_dev.clone(),
+                                        sb_vol,
+                                        Arc::clone(&sfx_cancel),
+                                    );
+                                    played_sfx = true;
+                                }
+                            }
+                            let spoken = cfg.tts_template.replace("{text}", sample).trim().to_string();
+                            if !spoken.is_empty() {
+                                let delay = if cfg.play_mode == "once" && played_sfx {
+                                    cfg.delay_secs.max(0.0)
+                                } else {
+                                    0.0
+                                };
+                                if delay <= 0.0 {
+                                    let _ = cmd_tx.send(BackendCmd::Speak(TtsJob {
+                                        text: spoken,
+                                        speed_mult: 1.0,
+                                    }));
+                                } else {
+                                    let tx = cmd_tx.clone();
+                                    std::thread::spawn(move || {
+                                        std::thread::sleep(Duration::from_secs_f32(delay));
+                                        let _ = tx.send(BackendCmd::Speak(TtsJob {
+                                            text: spoken,
+                                            speed_mult: 1.0,
+                                        }));
+                                    });
+                                }
+                            }
+                        }
+                    });
+                };
+
+            render_alert_row(
+                ui,
+                "Takip",
+                "alert_follow",
+                &mut self.follow_alert,
+                "Yeni takipçi katıldı!",
+            );
+            ui.add_space(6.0);
+            render_alert_row(
+                ui,
+                "Abone",
+                "alert_sub",
+                &mut self.sub_alert,
+                "Yeni abone geldi!",
+            );
+            if alert_changed {
+                self.sync_settings();
+                self.persist_session();
+            }
+        });
+
+        ui.add_space(12.0);
+
+        card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 section_title(ui, "YAYIN OZETI, BASLIK VE HASHTAG URETICI");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -5175,7 +5361,26 @@ async fn run_backend(
                     while let Some(ev) = chat_rx.recv().await {
                         match ev {
                             KickEvent::StreamAlert { kind, text } => {
-                                let alerts_on = settings_ref.lock().unwrap().alerts_enabled;
+                                let (
+                                    alerts_on,
+                                    follow_cfg,
+                                    sub_cfg,
+                                    sb_dir,
+                                    sb_vol,
+                                    sb_dev,
+                                    out_dev,
+                                ) = {
+                                    let s = settings_ref.lock().unwrap();
+                                    (
+                                        s.alerts_enabled,
+                                        s.follow_alert.clone(),
+                                        s.sub_alert.clone(),
+                                        s.soundboard_dir.clone(),
+                                        s.soundboard_volume,
+                                        s.soundboard_device,
+                                        s.device.clone(),
+                                    )
+                                };
                                 emit(UiMsg::Feed(FeedEntry {
                                     kind: FeedKind::System,
                                     user: kind.to_uppercase(),
@@ -5185,10 +5390,68 @@ async fn run_backend(
                                 if alerts_on {
                                     let _ = overlay_ref
                                         .send(OverlayEvent::new("alert", text.clone()));
-                                    let _ = tts_ref.try_send(TtsJob {
-                                        text,
-                                        speed_mult: 1.0,
-                                    });
+                                    let alert_cfg = if kind == "takip" {
+                                        Some(follow_cfg)
+                                    } else if matches!(kind, "abone" | "hediye") {
+                                        Some(sub_cfg)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(cfg) = alert_cfg {
+                                        let mut played_sfx = false;
+                                        if !cfg.sfx_file.is_empty() && !sb_dir.is_empty() {
+                                            if let Some((_, p)) = scan_soundboard_dir(&sb_dir)
+                                                .into_iter()
+                                                .find(|(c, _)| c == &cfg.sfx_file)
+                                            {
+                                                let dev = sb_dev
+                                                    .map(|i| i.to_string())
+                                                    .or(out_dev);
+                                                play_audio_async(
+                                                    p,
+                                                    dev,
+                                                    sb_vol,
+                                                    Arc::clone(&sfx_cancel_ref),
+                                                );
+                                                played_sfx = true;
+                                            }
+                                        }
+                                        let spoken = cfg
+                                            .tts_template
+                                            .replace("{text}", &text)
+                                            .trim()
+                                            .to_string();
+                                        if !spoken.is_empty() {
+                                            let delay = if cfg.play_mode == "once" && played_sfx {
+                                                cfg.delay_secs.max(0.0)
+                                            } else {
+                                                0.0
+                                            };
+                                            if delay <= 0.0 {
+                                                let _ = tts_ref.try_send(TtsJob {
+                                                    text: spoken,
+                                                    speed_mult: 1.0,
+                                                });
+                                            } else {
+                                                let t_ref = tts_ref.clone();
+                                                tokio::spawn(async move {
+                                                    tokio::time::sleep(Duration::from_secs_f32(
+                                                        delay,
+                                                    ))
+                                                    .await;
+                                                    let _ = t_ref.try_send(TtsJob {
+                                                        text: spoken,
+                                                        speed_mult: 1.0,
+                                                    });
+                                                });
+                                            }
+                                        }
+                                    } else {
+                                        let _ = tts_ref.try_send(TtsJob {
+                                            text,
+                                            speed_mult: 1.0,
+                                        });
+                                    }
                                 }
                                 if matches!(kind, "takip" | "abone" | "hediye") {
                                     emit(UiMsg::GoalIncrement {

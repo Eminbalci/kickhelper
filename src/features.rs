@@ -4,6 +4,28 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 
+/// Configurable soundboard SFX + TTS thank-you flow for follow/subscription alerts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertActionConfig {
+    pub sfx_file: String,
+    pub tts_template: String,
+    /// `"once"` plays SFX then waits `delay_secs` before TTS; `"ayni_anda"` plays both simultaneously.
+    pub play_mode: String,
+    pub delay_secs: f32,
+}
+
+impl Default for AlertActionConfig {
+    fn default() -> Self {
+        Self {
+            sfx_file: String::new(),
+            tts_template: "{text}".to_string(),
+            play_mode: "once".to_string(),
+            delay_secs: 1.5,
+        }
+    }
+}
+
 /// Periodic stream reminder (e.g. drink water, Discord link, follow reminder).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
