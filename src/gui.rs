@@ -4135,7 +4135,45 @@ impl KickTtsApp {
                     self.persist_session();
                 }
             }
-            ui.add_space(8.0);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Yerel whisper-cli").size(11.0).color(MUTED));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.stt_cfg.local_bin)
+                            .hint_text(r"C:\whisper\whisper-cli.exe")
+                            .margin(Margin::symmetric(8, 3))
+                            .desired_width(ui.available_width() * 0.45),
+                    )
+                    .changed()
+                {
+                    self.persist_session();
+                }
+                ui.label(RichText::new("Model .bin").size(11.0).color(MUTED));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.stt_cfg.local_model)
+                            .hint_text(r"C:\whisper\ggml-small.bin")
+                            .margin(Margin::symmetric(8, 3))
+                            .desired_width(ui.available_width()),
+                    )
+                    .changed()
+                {
+                    self.persist_session();
+                }
+            });
+            ui.add_space(4.0);
+            let mode_text = if !self.stt_cfg.local_bin.trim().is_empty()
+                && !self.stt_cfg.local_model.trim().is_empty()
+            {
+                "Mod: Yerel whisper-cli (offline)"
+            } else if !self.stt_cfg.api_key.trim().is_empty() {
+                "Mod: Bulut Whisper API"
+            } else {
+                "Mod: Yapilandirilmadi (yerel whisper-cli veya API key gir)"
+            };
+            ui.label(RichText::new(mode_text).size(10.5).color(MUTED));
+            ui.add_space(6.0);
             let mut run_vc = false;
             ui.horizontal(|ui| {
                 let resp = ui.add(
