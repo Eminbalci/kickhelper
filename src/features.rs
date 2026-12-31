@@ -4,6 +4,29 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 
+/// User-defined chat command (e.g. `!dc`, `!steam`, `!sosyal`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CustomCommand {
+    pub trigger: String,
+    pub response: String,
+    pub cooldown_secs: u32,
+    pub speak_tts: bool,
+    pub send_chat: bool,
+}
+
+impl Default for CustomCommand {
+    fn default() -> Self {
+        Self {
+            trigger: String::new(),
+            response: String::new(),
+            cooldown_secs: 5,
+            speak_tts: true,
+            send_chat: true,
+        }
+    }
+}
+
 const DEFAULT_HYPE_KEYWORDS: &[&str] = &[
     "w", "l", "haha", "kekw", "omfg", "oha", "pog", "gg", "efsane", "helal", "fena", "clutch",
     "clip", "klip", "lol", "omg", "yuh", "agla", "king",

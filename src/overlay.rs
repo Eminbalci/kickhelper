@@ -17,6 +17,10 @@ const OVERLAY_HTML: &str = r#"<!doctype html>
   .card.show { display: block; animation: fadeIn 0.2s ease; }
   .card.alert { border-color: #ffb838; }
   .card.poll { border-color: #53fc18; }
+  .card.goal { border-color: #53fc18; padding: 10px 14px; }
+  .goal-track { position: relative; height: 14px; background: rgba(255,255,255,0.10); border-radius: 99px; overflow: hidden; margin-top: 6px; }
+  .goal-fill { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, #32b80e, #53fc18); border-radius: 99px; transition: width 0.35s ease; }
+  .goal-meta { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; font-weight: 700; color: #eef2f3; }
   @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
   .hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
   .label { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #53fc18; }
@@ -32,6 +36,10 @@ const OVERLAY_HTML: &str = r#"<!doctype html>
 </head>
 <body>
   <div class="hud">
+    <div id="goalCard" class="card goal">
+      <div class="goal-meta"><span id="goalTitle">TAKIPCI HEDEFI</span><span id="goalCounts">0 / 100 (0%)</span></div>
+      <div class="goal-track"><div id="goalFill" class="goal-fill" style="width:0%"></div></div>
+    </div>
     <div id="pollCard" class="card poll">
       <div class="hdr"><div class="label" id="pollLabel">CANLI ANKET</div><div class="timer" id="pollTimer" style="display:none"></div></div>
       <div class="q" id="pollQuestion"></div>
@@ -111,6 +119,18 @@ const OVERLAY_HTML: &str = r#"<!doctype html>
     }
   }
 
+  function renderGoal(g) {
+    const card = document.getElementById("goalCard");
+    if (!g || !g.visible) { card.classList.remove("show"); return; }
+    const target = Math.max(1, g.target || 1);
+    const current = Math.max(0, g.current || 0);
+    const pct = Math.min(100, Math.round((current / target) * 100));
+    document.getElementById("goalTitle").textContent = g.title || "HEDEF";
+    document.getElementById("goalCounts").textContent = `${current} / ${target} (${pct}%)`;
+    document.getElementById("goalFill").style.width = pct + "%";
+    card.classList.add("show");
+  }
+
   function connect() {
     const es = new EventSource("/events");
     es.onmessage = (ev) => {
@@ -126,6 +146,8 @@ const OVERLAY_HTML: &str = r#"<!doctype html>
           showAlert("KLIP ALINDI", e.text);
         } else if (e.kind === "poll_state") {
           renderPoll(e.poll);
+        } else if (e.kind === "goal_state") {
+          renderGoal(e.goal);
         } else if (e.kind === "poll") {
           showAlert("ANKET", e.text);
         } else if (e.kind === "alert") {
@@ -151,11 +173,21 @@ pub struct OverlayPoll {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct OverlayGoal {
+    pub title: String,
+    pub current: u32,
+    pub target: u32,
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct OverlayEvent {
     pub kind: &'static str,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poll: Option<OverlayPoll>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<OverlayGoal>,
 }
 
 impl OverlayEvent {
@@ -164,6 +196,7 @@ impl OverlayEvent {
             kind,
             text: text.into(),
             poll: None,
+            goal: None,
         }
     }
 
@@ -172,6 +205,16 @@ impl OverlayEvent {
             kind: "poll_state",
             text: String::new(),
             poll,
+            goal: None,
+        }
+    }
+
+    pub fn goal_state(goal: Option<OverlayGoal>) -> Self {
+        Self {
+            kind: "goal_state",
+            text: String::new(),
+            poll: None,
+            goal,
         }
     }
 }

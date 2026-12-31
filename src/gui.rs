@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,12 +21,14 @@ use crate::clip_recorder::{
 use crate::config::AppConfig;
 use crate::ema::{EmaEngine, ensure_models_downloaded};
 use crate::features::{
-    BannedWordFilter, FirstTimeGreeter, HypeDetector, MiniGames, PollState, StreamStats,
+    BannedWordFilter, CustomCommand, FirstTimeGreeter, HypeDetector, MiniGames, PollState,
+    StreamStats,
 };
 use crate::filter::MessageFilter;
 use crate::kick::{KickEvent, fetch_chatroom_id, fetch_is_live, listen_forever};
+use crate::kick_bot::{parse_broadcaster_id, send_kick_chat_message};
 use crate::obs_ws::send_obs_request;
-use crate::overlay::{OverlayEvent, OverlayPoll, run_overlay_server};
+use crate::overlay::{OverlayEvent, OverlayGoal, OverlayPoll, run_overlay_server};
 use crate::shorts_export::{export_vertical_short, write_clip_sidecar};
 
 // Palette — refined dark studio look with Kick green accents
@@ -86,6 +88,8 @@ enum UiMsg {
     FolderPicked { is_soundboard: bool, path: String },
     ToggleMute,
     ObsStatus(String, bool),
+    ChatBotStatus(String, bool),
+    GoalIncrement { kind: String, amount: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +169,12 @@ struct LiveSettings {
     hype_threshold: usize,
     banned_words_csv: String,
     blacklist_users_csv: String,
+    custom_commands: Vec<CustomCommand>,
+    chat_bot_enabled: bool,
+    chat_bot_token: String,
+    chat_bot_broadcaster_id: String,
+    chat_bot_reply_clips: bool,
+    chat_bot_reply_polls: bool,
     soundboard_dir: String,
     soundboard_volume: f32,
     soundboard_cooldown_secs: u32,
@@ -189,6 +199,11 @@ enum BackendCmd {
     OverlayAlert(OverlayEvent),
     ObsSaveReplay { port: u16, password: String },
     ObsStartReplay { port: u16, password: String },
+    SendChatMessage {
+        token: String,
+        broadcaster_id: u64,
+        text: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -243,6 +258,17 @@ struct SavedSession {
     obs_ws_port: u16,
     obs_ws_password: String,
     minimize_to_tray: bool,
+    custom_commands: Vec<CustomCommand>,
+    chat_bot_enabled: bool,
+    chat_bot_token: String,
+    chat_bot_broadcaster_id: String,
+    chat_bot_reply_clips: bool,
+    chat_bot_reply_polls: bool,
+    goal_enabled: bool,
+    goal_title: String,
+    goal_mode: String,
+    goal_current: u32,
+    goal_target: u32,
     soundboard_dir: String,
     soundboard_volume: f32,
     soundboard_cooldown_secs: u32,
@@ -305,6 +331,17 @@ impl Default for SavedSession {
             obs_ws_port: 4455,
             obs_ws_password: String::new(),
             minimize_to_tray: true,
+            custom_commands: Vec::new(),
+            chat_bot_enabled: false,
+            chat_bot_token: String::new(),
+            chat_bot_broadcaster_id: String::new(),
+            chat_bot_reply_clips: true,
+            chat_bot_reply_polls: true,
+            goal_enabled: false,
+            goal_title: "TAKIPCI HEDEFI".to_string(),
+            goal_mode: "takip".to_string(),
+            goal_current: 0,
+            goal_target: 100,
             soundboard_dir: String::new(),
             soundboard_volume: 0.85,
             soundboard_cooldown_secs: 3,
@@ -590,6 +627,23 @@ struct KickTtsApp {
     obs_ws_port: u16,
     obs_ws_password: String,
     minimize_to_tray: bool,
+    custom_commands: Vec<CustomCommand>,
+    new_cmd_trigger: String,
+    new_cmd_response: String,
+    new_cmd_cooldown: u32,
+    chat_bot_enabled: bool,
+    chat_bot_token: String,
+    chat_bot_broadcaster_id: String,
+    chat_bot_reply_clips: bool,
+    chat_bot_reply_polls: bool,
+    chat_bot_test_text: String,
+    chat_bot_status: String,
+    chat_bot_status_is_err: bool,
+    goal_enabled: bool,
+    goal_title: String,
+    goal_mode: String,
+    goal_current: u32,
+    goal_target: u32,
     force_quit: bool,
     tray_icon: Option<tray_icon::TrayIcon>,
     tray_show_id: Option<tray_icon::menu::MenuId>,
@@ -679,6 +733,12 @@ impl KickTtsApp {
             hype_threshold: saved.hype_threshold.max(2) as usize,
             banned_words_csv: saved.banned_words.clone(),
             blacklist_users_csv: saved.blacklist_users.clone(),
+            custom_commands: saved.custom_commands.clone(),
+            chat_bot_enabled: saved.chat_bot_enabled,
+            chat_bot_token: saved.chat_bot_token.clone(),
+            chat_bot_broadcaster_id: saved.chat_bot_broadcaster_id.clone(),
+            chat_bot_reply_clips: saved.chat_bot_reply_clips,
+            chat_bot_reply_polls: saved.chat_bot_reply_polls,
             soundboard_dir: saved.soundboard_dir.clone(),
             soundboard_volume: saved.soundboard_volume.clamp(0.0, 2.0),
             soundboard_cooldown_secs: saved.soundboard_cooldown_secs.min(60),
@@ -819,6 +879,23 @@ impl KickTtsApp {
             obs_ws_port: saved.obs_ws_port,
             obs_ws_password: saved.obs_ws_password,
             minimize_to_tray: saved.minimize_to_tray,
+            custom_commands: saved.custom_commands,
+            new_cmd_trigger: String::new(),
+            new_cmd_response: String::new(),
+            new_cmd_cooldown: 5,
+            chat_bot_enabled: saved.chat_bot_enabled,
+            chat_bot_token: saved.chat_bot_token,
+            chat_bot_broadcaster_id: saved.chat_bot_broadcaster_id,
+            chat_bot_reply_clips: saved.chat_bot_reply_clips,
+            chat_bot_reply_polls: saved.chat_bot_reply_polls,
+            chat_bot_test_text: String::new(),
+            chat_bot_status: String::new(),
+            chat_bot_status_is_err: false,
+            goal_enabled: saved.goal_enabled,
+            goal_title: saved.goal_title,
+            goal_mode: saved.goal_mode,
+            goal_current: saved.goal_current,
+            goal_target: saved.goal_target.max(1),
             force_quit: false,
             tray_icon,
             tray_show_id,
@@ -895,6 +972,17 @@ impl KickTtsApp {
             obs_ws_port: self.obs_ws_port,
             obs_ws_password: self.obs_ws_password.clone(),
             minimize_to_tray: self.minimize_to_tray,
+            custom_commands: self.custom_commands.clone(),
+            chat_bot_enabled: self.chat_bot_enabled,
+            chat_bot_token: self.chat_bot_token.clone(),
+            chat_bot_broadcaster_id: self.chat_bot_broadcaster_id.trim().to_string(),
+            chat_bot_reply_clips: self.chat_bot_reply_clips,
+            chat_bot_reply_polls: self.chat_bot_reply_polls,
+            goal_enabled: self.goal_enabled,
+            goal_title: self.goal_title.clone(),
+            goal_mode: self.goal_mode.clone(),
+            goal_current: self.goal_current,
+            goal_target: self.goal_target.max(1),
             soundboard_dir: self.soundboard_dir.trim().to_string(),
             soundboard_volume: self.soundboard_volume,
             soundboard_cooldown_secs: self.soundboard_cooldown_secs,
@@ -960,6 +1048,17 @@ impl KickTtsApp {
         self.obs_ws_port = s.obs_ws_port;
         self.obs_ws_password = s.obs_ws_password;
         self.minimize_to_tray = s.minimize_to_tray;
+        self.custom_commands = s.custom_commands;
+        self.chat_bot_enabled = s.chat_bot_enabled;
+        self.chat_bot_token = s.chat_bot_token;
+        self.chat_bot_broadcaster_id = s.chat_bot_broadcaster_id;
+        self.chat_bot_reply_clips = s.chat_bot_reply_clips;
+        self.chat_bot_reply_polls = s.chat_bot_reply_polls;
+        self.goal_enabled = s.goal_enabled;
+        self.goal_title = s.goal_title;
+        self.goal_mode = s.goal_mode;
+        self.goal_current = s.goal_current;
+        self.goal_target = s.goal_target.max(1);
         self.soundboard_dir = s.soundboard_dir;
         self.soundboard_items = scan_soundboard_dir(&self.soundboard_dir);
         self.soundboard_volume = s.soundboard_volume.clamp(0.0, 2.0);
@@ -1004,6 +1103,12 @@ impl KickTtsApp {
         s.hype_threshold = self.hype_threshold as usize;
         s.banned_words_csv = self.banned_words_csv.clone();
         s.blacklist_users_csv = self.blacklist_users_csv.clone();
+        s.custom_commands = self.custom_commands.clone();
+        s.chat_bot_enabled = self.chat_bot_enabled;
+        s.chat_bot_token = self.chat_bot_token.clone();
+        s.chat_bot_broadcaster_id = self.chat_bot_broadcaster_id.trim().to_string();
+        s.chat_bot_reply_clips = self.chat_bot_reply_clips;
+        s.chat_bot_reply_polls = self.chat_bot_reply_polls;
         s.soundboard_dir = self.soundboard_dir.trim().to_string();
         s.soundboard_volume = self.soundboard_volume;
         s.soundboard_cooldown_secs = self.soundboard_cooldown_secs;
@@ -1013,6 +1118,22 @@ impl KickTtsApp {
         s.soundboard_perms = self.soundboard_perms;
         s.mute_hotkey_vk = self.mute_hotkey_vk;
         s.skip_hotkey_vk = self.skip_hotkey_vk;
+    }
+
+    fn push_goal_overlay(&self) {
+        let goal = OverlayGoal {
+            title: if self.goal_title.trim().is_empty() {
+                "HEDEF".to_string()
+            } else {
+                self.goal_title.trim().to_string()
+            },
+            current: self.goal_current,
+            target: self.goal_target.max(1),
+            visible: self.goal_enabled,
+        };
+        let _ = self
+            .cmd_tx
+            .send(BackendCmd::OverlayAlert(OverlayEvent::goal_state(Some(goal))));
     }
 
     fn push_feed(&mut self, entry: FeedEntry) {
@@ -1189,6 +1310,30 @@ impl KickTtsApp {
                         text: status,
                         tag: "obs",
                     });
+                }
+                UiMsg::ChatBotStatus(status, is_err) => {
+                    self.chat_bot_status = status.clone();
+                    self.chat_bot_status_is_err = is_err;
+                    self.push_feed(FeedEntry {
+                        kind: if is_err {
+                            FeedKind::Error
+                        } else {
+                            FeedKind::System
+                        },
+                        user: "Bot".to_string(),
+                        text: status,
+                        tag: "bot",
+                    });
+                }
+                UiMsg::GoalIncrement { kind, amount } => {
+                    let matches_mode = self.goal_mode == "ikisi"
+                        || (self.goal_mode == "takip" && kind == "takip")
+                        || (self.goal_mode == "abone" && (kind == "abone" || kind == "hediye"));
+                    if self.goal_enabled && matches_mode {
+                        self.goal_current = self.goal_current.saturating_add(amount);
+                        self.push_goal_overlay();
+                        self.persist_session();
+                    }
                 }
                 UiMsg::ExportStatus(status, is_err) => {
                     self.clip_status = status;
@@ -2661,8 +2806,10 @@ impl KickTtsApp {
                     if danger_button(ui, "Overlay Durdur", half_w).clicked() {
                         let _ = self.cmd_tx.send(BackendCmd::StopOverlay);
                     }
-                } else if primary_button(ui, "Overlay Baslat", half_w).clicked() {
-                    let _ = self.cmd_tx.send(BackendCmd::StartOverlay(self.overlay_port));
+                    if primary_button(ui, "Overlay Baslat", half_w).clicked() {
+                        let _ = self.cmd_tx.send(BackendCmd::StartOverlay(self.overlay_port));
+                        self.push_goal_overlay();
+                    }
                 }
                 if secondary_button(ui, "Test Bildirim", half_w).clicked() {
                     let _ = self.cmd_tx.send(BackendCmd::OverlayAlert(OverlayEvent::new(
@@ -2673,6 +2820,190 @@ impl KickTtsApp {
             });
             ui.add_space(4.0);
             ui.label(RichText::new(&self.overlay_status).size(11.5).color(MUTED));
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "HEDEF CUBUGU (OBS)");
+            let mut goal_changed = false;
+            if ui
+                .checkbox(&mut self.goal_enabled, "Overlay'de hedef cubugunu goster")
+                .changed()
+            {
+                goal_changed = true;
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Baslik").size(12.0).color(MUTED));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.goal_title)
+                            .hint_text("TAKIPCI HEDEFI")
+                            .margin(Margin::symmetric(8, 4))
+                            .desired_width(ui.available_width()),
+                    )
+                    .changed()
+                {
+                    goal_changed = true;
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Tur").size(12.0).color(MUTED));
+                egui::ComboBox::from_id_salt("goal_mode_combo")
+                    .selected_text(match self.goal_mode.as_str() {
+                        "abone" => "Abone / Hediye",
+                        "ikisi" => "Ikisi de",
+                        _ => "Takipci",
+                    })
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_value(&mut self.goal_mode, "takip".to_string(), "Takipci")
+                            .changed()
+                        {
+                            goal_changed = true;
+                        }
+                        if ui
+                            .selectable_value(
+                                &mut self.goal_mode,
+                                "abone".to_string(),
+                                "Abone / Hediye",
+                            )
+                            .changed()
+                        {
+                            goal_changed = true;
+                        }
+                        if ui
+                            .selectable_value(&mut self.goal_mode, "ikisi".to_string(), "Ikisi de")
+                            .changed()
+                        {
+                            goal_changed = true;
+                        }
+                    });
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Mevcut").size(12.0).color(MUTED));
+                if ui
+                    .add(egui::DragValue::new(&mut self.goal_current).range(0..=1_000_000))
+                    .changed()
+                {
+                    goal_changed = true;
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new("Hedef").size(12.0).color(MUTED));
+                if ui
+                    .add(egui::DragValue::new(&mut self.goal_target).range(1..=1_000_000))
+                    .changed()
+                {
+                    goal_changed = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Guncelle").clicked() {
+                        goal_changed = true;
+                    }
+                });
+            });
+            if goal_changed {
+                self.push_goal_overlay();
+                self.persist_session();
+            }
+        });
+
+        ui.add_space(10.0);
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "KICK CHAT YANIT BOTU");
+            if ui
+                .checkbox(&mut self.chat_bot_enabled, "Chate otomatik yanit yaz (OAuth)")
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("User ID").size(12.0).color(MUTED));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.chat_bot_broadcaster_id)
+                            .hint_text("ornek: 31973038")
+                            .margin(Margin::symmetric(8, 4))
+                            .desired_width(ui.available_width()),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Token").size(12.0).color(MUTED));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.chat_bot_token)
+                            .password(true)
+                            .hint_text("Bearer OAuth token (chat:write)")
+                            .margin(Margin::symmetric(8, 4))
+                            .desired_width(ui.available_width()),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.add_space(4.0);
+            if ui
+                .checkbox(&mut self.chat_bot_reply_clips, "Klip alinca chate yaz")
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .checkbox(&mut self.chat_bot_reply_polls, "Anket sonucunu chate yaz")
+                .changed()
+            {
+                changed = true;
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.chat_bot_test_text)
+                        .hint_text("Test mesaji...")
+                        .margin(Margin::symmetric(8, 4))
+                        .desired_width(ui.available_width() - 78.0),
+                );
+                if primary_button(ui, "Gonder", 70.0).clicked() {
+                    match parse_broadcaster_id(&self.chat_bot_broadcaster_id) {
+                        Ok(bid) => {
+                            let text = self.chat_bot_test_text.trim().to_string();
+                            let _ = self.cmd_tx.send(BackendCmd::SendChatMessage {
+                                token: self.chat_bot_token.clone(),
+                                broadcaster_id: bid,
+                                text,
+                            });
+                            self.chat_bot_test_text.clear();
+                        }
+                        Err(err) => {
+                            self.chat_bot_status = err.to_string();
+                            self.chat_bot_status_is_err = true;
+                        }
+                    }
+                }
+            });
+            if !self.chat_bot_status.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(&self.chat_bot_status)
+                        .size(11.0)
+                        .color(if self.chat_bot_status_is_err {
+                            DANGER
+                        } else {
+                            ACCENT
+                        }),
+                );
+            }
         });
 
         ui.add_space(10.0);
@@ -3016,6 +3347,95 @@ impl KickTtsApp {
             });
             ui.add_space(12.0);
         }
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "OZEL KOMUTLAR (!dc, !steam, !sosyal)");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_cmd_trigger)
+                        .hint_text("!dc")
+                        .margin(Margin::symmetric(8, 4))
+                        .desired_width(90.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_cmd_response)
+                        .hint_text("Discord: https://discord.gg/...")
+                        .margin(Margin::symmetric(8, 4))
+                        .desired_width((ui.available_width() - 150.0).max(120.0)),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.new_cmd_cooldown)
+                        .range(0..=120)
+                        .suffix("s"),
+                );
+                if primary_button(ui, "Ekle", 62.0).clicked() {
+                    let mut trig = self.new_cmd_trigger.trim().to_lowercase();
+                    if !trig.is_empty() && !trig.starts_with('!') {
+                        trig = format!("!{trig}");
+                    }
+                    let resp = self.new_cmd_response.trim().to_string();
+                    if !trig.is_empty() && !resp.is_empty() {
+                        if let Some(existing) = self
+                            .custom_commands
+                            .iter_mut()
+                            .find(|c| c.trigger.to_lowercase() == trig)
+                        {
+                            existing.response = resp;
+                            existing.cooldown_secs = self.new_cmd_cooldown;
+                        } else {
+                            self.custom_commands.push(CustomCommand {
+                                trigger: trig,
+                                response: resp,
+                                cooldown_secs: self.new_cmd_cooldown,
+                                speak_tts: true,
+                                send_chat: true,
+                            });
+                        }
+                        self.new_cmd_trigger.clear();
+                        self.new_cmd_response.clear();
+                        self.sync_settings();
+                        self.persist_session();
+                    }
+                }
+            });
+            if !self.custom_commands.is_empty() {
+                ui.add_space(6.0);
+                let mut remove_idx: Option<usize> = None;
+                let mut cmds_changed = false;
+                for (i, cmd) in self.custom_commands.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&cmd.trigger).strong().size(12.5).color(ACCENT));
+                        ui.label(RichText::new(&cmd.response).size(12.0).color(TEXT));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Sil").clicked() {
+                                remove_idx = Some(i);
+                            }
+                            if ui.checkbox(&mut cmd.send_chat, "Chat").changed() {
+                                cmds_changed = true;
+                            }
+                            if ui.checkbox(&mut cmd.speak_tts, "TTS").changed() {
+                                cmds_changed = true;
+                            }
+                            ui.label(
+                                RichText::new(format!("{}s", cmd.cooldown_secs))
+                                    .size(11.0)
+                                    .color(MUTED),
+                            );
+                        });
+                    });
+                }
+                if let Some(i) = remove_idx {
+                    self.custom_commands.remove(i);
+                    cmds_changed = true;
+                }
+                if cmds_changed {
+                    self.sync_settings();
+                    self.persist_session();
+                }
+            }
+        });
+
+        ui.add_space(12.0);
 
         card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -3535,6 +3955,7 @@ async fn run_backend(
                     let mut greeter = FirstTimeGreeter::new(10);
                     let minigames = Arc::new(Mutex::new(MiniGames::new()));
                     let mut last_sfx: Option<Instant> = None;
+                    let mut custom_cmd_last: HashMap<String, Instant> = HashMap::new();
                     let mut poll_epoch: u64 = 0;
 
                     let emit = |msg: UiMsg| {
@@ -3558,6 +3979,12 @@ async fn run_backend(
                                     let _ = tts_ref.try_send(TtsJob {
                                         text,
                                         speed_mult: 1.0,
+                                    });
+                                }
+                                if matches!(kind, "takip" | "abone" | "hediye") {
+                                    emit(UiMsg::GoalIncrement {
+                                        kind: kind.to_string(),
+                                        amount: 1,
                                     });
                                 }
                             }
@@ -3597,6 +4024,12 @@ async fn run_backend(
                                     hype_thresh,
                                     banned_csv,
                                     blacklist_csv,
+                                    custom_cmds,
+                                    bot_on,
+                                    bot_token,
+                                    bot_bid_str,
+                                    bot_reply_clips,
+                                    bot_reply_polls,
                                     sb_dir,
                                     sb_vol,
                                     sb_cooldown,
@@ -3620,6 +4053,12 @@ async fn run_backend(
                                         s.hype_threshold,
                                         s.banned_words_csv.clone(),
                                         s.blacklist_users_csv.clone(),
+                                        s.custom_commands.clone(),
+                                        s.chat_bot_enabled,
+                                        s.chat_bot_token.clone(),
+                                        s.chat_bot_broadcaster_id.clone(),
+                                        s.chat_bot_reply_clips,
+                                        s.chat_bot_reply_polls,
                                         s.soundboard_dir.clone(),
                                         s.soundboard_volume,
                                         s.soundboard_cooldown_secs,
@@ -3702,6 +4141,59 @@ async fn run_backend(
                                             user: msg.username.clone(),
                                             reason: format!("Chat: {}", msg.username),
                                         });
+                                        if bot_on && bot_reply_clips {
+                                            if let Ok(bid) = parse_broadcaster_id(&bot_bid_str) {
+                                                let tok = bot_token.clone();
+                                                let reply = format!(
+                                                    "@{} klip tetiklendi!",
+                                                    msg.username
+                                                );
+                                                tokio::spawn(async move {
+                                                    let _ = send_kick_chat_message(&tok, bid, &reply).await;
+                                                });
+                                            }
+                                        }
+                                    } else if let Some(cmd) = custom_cmds.iter().find(|c| {
+                                        let trig = c.trigger.trim().to_lowercase();
+                                        !trig.is_empty()
+                                            && (lowered == trig
+                                                || lowered
+                                                    .split_whitespace()
+                                                    .next()
+                                                    == Some(trig.as_str()))
+                                    }) {
+                                        let trig_key = cmd.trigger.trim().to_lowercase();
+                                        let cd_ok = custom_cmd_last.get(&trig_key).is_none_or(|t| {
+                                            t.elapsed()
+                                                >= Duration::from_secs(u64::from(cmd.cooldown_secs))
+                                        });
+                                        if cd_ok {
+                                            custom_cmd_last.insert(trig_key, Instant::now());
+                                            let resp = cmd.response.clone();
+                                            emit(UiMsg::Feed(FeedEntry {
+                                                kind: FeedKind::System,
+                                                user: msg.username.clone(),
+                                                text: format!("{} -> {resp}", cmd.trigger),
+                                                tag: "komut",
+                                            }));
+                                            let _ = overlay_ref
+                                                .send(OverlayEvent::new("alert", resp.clone()));
+                                            if cmd.speak_tts {
+                                                let _ = tts_ref.try_send(TtsJob {
+                                                    text: resp.clone(),
+                                                    speed_mult: 1.0,
+                                                });
+                                            }
+                                            if cmd.send_chat && bot_on {
+                                                if let Ok(bid) = parse_broadcaster_id(&bot_bid_str) {
+                                                    let tok = bot_token.clone();
+                                                    tokio::spawn(async move {
+                                                        let _ = send_kick_chat_message(&tok, bid, &resp).await;
+                                                    });
+                                                }
+                                            }
+                                            continue;
+                                        }
                                     } else if sb_chat_on && lowered.starts_with('!') && !sb_dir.is_empty() {
                                         if !sb_perms.allows(&msg) {
                                             emit(UiMsg::Feed(FeedEntry {
@@ -3798,9 +4290,18 @@ async fn run_backend(
                                         emit(UiMsg::Feed(FeedEntry {
                                             kind: FeedKind::System,
                                             user: "Oyun".to_string(),
-                                            text: announce,
+                                            text: announce.clone(),
                                             tag: "komut",
                                         }));
+                                        if bot_on && bot_reply_polls {
+                                            if let Ok(bid) = parse_broadcaster_id(&bot_bid_str) {
+                                                let tok = bot_token.clone();
+                                                let reply = announce;
+                                                tokio::spawn(async move {
+                                                    let _ = send_kick_chat_message(&tok, bid, &reply).await;
+                                                });
+                                            }
+                                        }
                                         if let Some(secs) = auto_close_secs {
                                             poll_epoch += 1;
                                             let mg_ref = Arc::clone(&minigames);
@@ -4107,6 +4608,28 @@ async fn run_backend(
                         }
                         Err(err) => {
                             let _ = ui.send(UiMsg::ObsStatus(format!("{err}"), true));
+                        }
+                    }
+                    ctx.request_repaint();
+                });
+            }
+            BackendCmd::SendChatMessage {
+                token,
+                broadcaster_id,
+                text,
+            } => {
+                let ui = ui_tx.clone();
+                let ctx = ctx.clone();
+                tokio::spawn(async move {
+                    match send_kick_chat_message(&token, broadcaster_id, &text).await {
+                        Ok(()) => {
+                            let _ = ui.send(UiMsg::ChatBotStatus(
+                                format!("Gonderildi: {text}"),
+                                false,
+                            ));
+                        }
+                        Err(err) => {
+                            let _ = ui.send(UiMsg::ChatBotStatus(format!("{err}"), true));
                         }
                     }
                     ctx.request_repaint();
