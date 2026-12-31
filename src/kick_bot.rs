@@ -74,6 +74,7 @@ pub struct OAuthTokens {
     pub access_token: String,
     pub refresh_token: String,
     pub user_id: Option<u64>,
+    pub username: Option<String>,
 }
 
 fn generate_pkce_pair() -> (String, String, String) {
@@ -291,17 +292,23 @@ pub async fn run_kick_oauth_login(client_id: &str, client_secret: &str) -> Resul
         bail!("Kick token yanitinda access_token yok.");
     }
 
-    // Best-effort lookup of the logged-in user's broadcaster ID
-    let user_id = fetch_current_user_id(&client, &access_token).await.ok();
+    // Best-effort lookup of the logged-in user's broadcaster ID and channel name
+    let (user_id, username) = fetch_current_user_info(&client, &access_token)
+        .await
+        .unwrap_or((None, None));
 
     Ok(OAuthTokens {
         access_token,
         refresh_token,
         user_id,
+        username,
     })
 }
 
-async fn fetch_current_user_id(client: &reqwest::Client, access_token: &str) -> Result<u64> {
+async fn fetch_current_user_info(
+    client: &reqwest::Client,
+    access_token: &str,
+) -> Result<(Option<u64>, Option<String>)> {
     let resp = client
         .get("https://api.kick.com/public/v1/users")
         .bearer_auth(access_token)
@@ -312,10 +319,17 @@ async fn fetch_current_user_id(client: &reqwest::Client, access_token: &str) -> 
         bail!("users endpoint HTTP {}", resp.status());
     }
     let body: Value = resp.json().await?;
-    body.pointer("/data/0/user_id")
+    let user_id = body
+        .pointer("/data/0/user_id")
         .and_then(Value::as_u64)
-        .filter(|&id| id > 0)
-        .context("user_id bulunamadi")
+        .filter(|&id| id > 0);
+    let username = body
+        .pointer("/data/0/name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    Ok((user_id, username))
 }
 
 #[cfg(test)]

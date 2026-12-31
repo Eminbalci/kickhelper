@@ -1365,6 +1365,9 @@ impl KickTtsApp {
                             if let Some(uid) = tokens.user_id {
                                 self.chat_bot_broadcaster_id = uid.to_string();
                             }
+                            if let Some(name) = tokens.username {
+                                self.channel = name;
+                            }
                             self.chat_bot_enabled = true;
                             self.chat_bot_status = "Kick hesabi baglandi!".to_string();
                             self.chat_bot_status_is_err = false;
@@ -1376,6 +1379,18 @@ impl KickTtsApp {
                                 text: "Kick hesabi ile giris basarili, yanit botu aktif.".to_string(),
                                 tag: "oauth",
                             });
+                            if !self.channel.trim().is_empty() {
+                                let chatroom_id = self
+                                    .chatroom_id_text
+                                    .trim()
+                                    .parse::<u64>()
+                                    .ok()
+                                    .filter(|&id| id > 0);
+                                let _ = self.cmd_tx.send(BackendCmd::Connect {
+                                    channel: self.channel.trim().to_string(),
+                                    chatroom_id,
+                                });
+                            }
                         }
                         Err(err) => {
                             self.chat_bot_status = format!("Giris hatasi: {err}");
