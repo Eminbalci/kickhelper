@@ -1721,6 +1721,55 @@ impl KickTtsApp {
                     let _ = self.cmd_tx.send(BackendCmd::Disconnect);
                 }
             });
+            ui.add_space(6.0);
+            let login_text = if self.chat_bot_logging_in {
+                "Tarayicida giris bekleniyor..."
+            } else if !self.chat_bot_token.trim().is_empty() {
+                "Kick Hesabi Yeniden Bagla"
+            } else {
+                "Kick ile Giris Yap ve Baglan"
+            };
+            if ui
+                .add_enabled(
+                    !self.chat_bot_logging_in,
+                    egui::Button::new(RichText::new(login_text).size(12.0).color(TEXT))
+                        .fill(INPUT_BG)
+                        .stroke(Stroke::new(1.0, ACCENT))
+                        .corner_radius(CornerRadius::same(7))
+                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                )
+                .clicked()
+            {
+                if self.chat_bot_client_id.trim().is_empty()
+                    || self.chat_bot_client_secret.trim().is_empty()
+                {
+                    self.chat_bot_status =
+                        "Once Yayin sekmesinde Client ID ve Secret gir.".to_string();
+                    self.chat_bot_status_is_err = true;
+                    self.tab = ActiveTab::Growth;
+                } else {
+                    self.chat_bot_logging_in = true;
+                    self.chat_bot_status = "Tarayici aciliyor, lutfen izin ver...".to_string();
+                    self.chat_bot_status_is_err = false;
+                    self.persist_session();
+                    let _ = self.cmd_tx.send(BackendCmd::KickOAuthLogin {
+                        client_id: self.chat_bot_client_id.trim().to_string(),
+                        client_secret: self.chat_bot_client_secret.trim().to_string(),
+                    });
+                }
+            }
+            if !self.chat_bot_status.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(&self.chat_bot_status)
+                        .size(11.0)
+                        .color(if self.chat_bot_status_is_err {
+                            DANGER
+                        } else {
+                            ACCENT
+                        }),
+                );
+            }
             if !self.conn_status.is_empty() {
                 ui.add_space(6.0);
                 let c = if self.conn_is_error {
