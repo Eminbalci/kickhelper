@@ -34,6 +34,16 @@ pub fn default_voice_commands() -> Vec<VoiceCommandRule> {
             enabled: true,
         },
         VoiceCommandRule {
+            pattern: "kategoriye {oyun} yap".to_string(),
+            action: "/oyun {oyun}".to_string(),
+            enabled: true,
+        },
+        VoiceCommandRule {
+            pattern: "kategori {oyun} yap".to_string(),
+            action: "/oyun {oyun}".to_string(),
+            enabled: true,
+        },
+        VoiceCommandRule {
             pattern: "basligi {baslik} yap".to_string(),
             action: "/baslik {baslik}".to_string(),
             enabled: true,
@@ -76,10 +86,11 @@ pub fn default_voice_commands() -> Vec<VoiceCommandRule> {
     ]
 }
 
-/// Normalizes Turkish characters and casing for resilient voice-transcript matching.
+/// Normalizes Turkish characters, casing, and trailing punctuation for resilient voice-transcript matching.
 fn normalize_text(input: &str) -> String {
     input
         .trim()
+        .trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '"' | '\''))
         .to_lowercase()
         .replace('ı', "i")
         .replace('İ', "i")
@@ -185,6 +196,9 @@ mod tests {
         let (_, untimeout) =
             match_voice_command(&rules, "timeout kaldır Mehmet").unwrap();
         assert_eq!(untimeout, "/untimeout mehmet");
+        let (_, dotted) =
+            match_voice_command(&rules, "Kategoriye Minecraft yap.").unwrap();
+        assert_eq!(dotted, "/oyun minecraft");
     }
 
     #[test]

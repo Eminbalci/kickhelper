@@ -119,9 +119,10 @@ pub async fn transcribe_file(cfg: &SttConfig, path: &Path, want_srt: bool) -> Re
     // Prefer local whisper-cli when both binary & model are configured
     if !cfg.local_bin.trim().is_empty() && !cfg.local_model.trim().is_empty() {
         let mut cmd = Command::new(cfg.local_bin.trim());
+        let vocab_prompt = "Oyunu Minecraft yap. Kategoriyi Counter-Strike 2 yap. Başlığı Valorant oynuyoruz yap. Banla, sustur, timeout, banını kaldır, sahneyi sohbet yap. Oyunlar: Minecraft, Valorant, CS2, League of Legends, PEAK, R.E.P.O., Just Chatting.";
         cmd.args(["-m", cfg.local_model.trim(), "-f"])
             .arg(path)
-            .args(["-l", "tr", "--no-timestamps"]);
+            .args(["-l", "tr", "--no-timestamps", "--prompt", vocab_prompt]);
         if want_srt {
             cmd.arg("-osrt");
         }
@@ -168,6 +169,11 @@ pub async fn transcribe_file(cfg: &SttConfig, path: &Path, want_srt: bool) -> Re
     };
     push_field(&mut body, "model", cfg.model.trim());
     push_field(&mut body, "language", "tr");
+    push_field(
+        &mut body,
+        "prompt",
+        "Oyunu Minecraft yap. Kategoriyi Counter-Strike 2 yap. Başlığı Valorant oynuyoruz yap. Banla, sustur, timeout, sahneyi sohbet yap.",
+    );
     push_field(
         &mut body,
         "response_format",
