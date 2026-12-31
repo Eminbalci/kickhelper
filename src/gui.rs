@@ -2307,6 +2307,15 @@ impl KickTtsApp {
             }
             if ui
                 .checkbox(
+                    &mut self.greeter_enabled,
+                    "Yeni izleyiciye 'Hos geldin!' de (1 kez)",
+                )
+                .changed()
+            {
+                settings_changed = true;
+            }
+            if ui
+                .checkbox(
                     &mut self.ducking_enabled,
                     "Auto-Ducking (TTS konusurken diger sesleri kis)",
                 )
