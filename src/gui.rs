@@ -33,7 +33,9 @@ use crate::kick_bot::{
 };
 use crate::obs_ws::{send_obs_request, send_obs_request_with_data};
 use crate::overlay::{OverlayEvent, OverlayGoal, OverlayPoll, run_overlay_server};
-use crate::shorts_export::{export_vertical_short, write_clip_sidecar};
+use crate::shorts_export::{
+    ShortLayout, export_vertical_short, export_vertical_short_with_options, write_clip_sidecar,
+};
 use crate::stt::{SttConfig, burn_subtitles_into_video, generate_clip_srt, record_mic_wav, transcribe_file};
 use crate::voice_commands::{VoiceCommandRule, default_voice_commands, match_voice_command};
 
@@ -197,6 +199,10 @@ struct LiveSettings {
     soundboard_perms: RolePermissions,
     mute_hotkey_vk: u16,
     skip_hotkey_vk: u16,
+    ptt_hotkey_vk: u16,
+    oauth_client_id: String,
+    oauth_client_secret: String,
+    oauth_refresh_token: String,
 }
 
 enum BackendCmd {
@@ -321,6 +327,8 @@ struct SavedSession {
     reminders: Vec<StreamReminder>,
     stt_cfg: SttConfig,
     minimize_to_tray: bool,
+    short_layout: ShortLayout,
+    short_title_text: String,
     custom_commands: Vec<CustomCommand>,
     voice_commands: Vec<VoiceCommandRule>,
     chat_bot_enabled: bool,
@@ -403,6 +411,8 @@ impl Default for SavedSession {
             reminders: Vec::new(),
             stt_cfg: SttConfig::default(),
             minimize_to_tray: true,
+            short_layout: ShortLayout::BlurBg,
+            short_title_text: String::new(),
             custom_commands: Vec::new(),
             voice_commands: Vec::new(),
             chat_bot_enabled: false,
@@ -727,6 +737,10 @@ struct KickTtsApp {
     cal_max_mic: f32,
     cal_max_sys: f32,
     minimize_to_tray: bool,
+    short_layout: ShortLayout,
+    short_title_text: String,
+    health_ffmpeg_ok: bool,
+    health_obs_ok: Option<bool>,
     custom_commands: Vec<CustomCommand>,
     new_cmd_trigger: String,
     new_cmd_response: String,
@@ -858,6 +872,10 @@ impl KickTtsApp {
             soundboard_perms: saved.soundboard_perms,
             mute_hotkey_vk: saved.mute_hotkey_vk,
             skip_hotkey_vk: saved.skip_hotkey_vk,
+            ptt_hotkey_vk: saved.stt_cfg.ptt_vk,
+            oauth_client_id: saved.chat_bot_client_id.clone(),
+            oauth_client_secret: saved.chat_bot_client_secret.clone(),
+            oauth_refresh_token: saved.chat_bot_refresh_token.clone(),
         }));
         let stats = Arc::new(Mutex::new(StreamStats::default()));
         let sfx_cancel = Arc::new(AtomicBool::new(false));
@@ -1012,6 +1030,15 @@ impl KickTtsApp {
             cal_max_mic: 0.0,
             cal_max_sys: 0.0,
             minimize_to_tray: saved.minimize_to_tray,
+            short_layout: saved.short_layout,
+            short_title_text: saved.short_title_text,
+            health_ffmpeg_ok: std::process::Command::new("ffmpeg")
+                .arg("-version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success()),
+            health_obs_ok: None,
             custom_commands: saved.custom_commands,
             new_cmd_trigger: String::new(),
             new_cmd_response: String::new(),
@@ -1120,6 +1147,8 @@ impl KickTtsApp {
             reminders: self.reminders.clone(),
             stt_cfg: self.stt_cfg.clone(),
             minimize_to_tray: self.minimize_to_tray,
+            short_layout: self.short_layout,
+            short_title_text: self.short_title_text.clone(),
             custom_commands: self.custom_commands.clone(),
             voice_commands: self.voice_commands.clone(),
             chat_bot_enabled: self.chat_bot_enabled,
@@ -1205,6 +1234,8 @@ impl KickTtsApp {
         self.reminders = s.reminders;
         self.stt_cfg = s.stt_cfg;
         self.minimize_to_tray = s.minimize_to_tray;
+        self.short_layout = s.short_layout;
+        self.short_title_text = s.short_title_text;
         self.custom_commands = s.custom_commands;
         self.voice_commands = s.voice_commands;
         self.chat_bot_enabled = s.chat_bot_enabled;
@@ -1279,6 +1310,10 @@ impl KickTtsApp {
         s.soundboard_perms = self.soundboard_perms;
         s.mute_hotkey_vk = self.mute_hotkey_vk;
         s.skip_hotkey_vk = self.skip_hotkey_vk;
+        s.ptt_hotkey_vk = self.stt_cfg.ptt_vk;
+        s.oauth_client_id = self.chat_bot_client_id.trim().to_string();
+        s.oauth_client_secret = self.chat_bot_client_secret.trim().to_string();
+        s.oauth_refresh_token = self.chat_bot_refresh_token.trim().to_string();
     }
 
     fn push_goal_overlay(&self) {
@@ -3128,6 +3163,35 @@ impl KickTtsApp {
 
         ui.horizontal(|ui| {
             section_title(ui, "SON 10 KLIP");
+            ui.add_space(10.0);
+            egui::ComboBox::from_id_salt("short_layout_combo")
+                .selected_text(self.short_layout.label())
+                .width(155.0)
+                .show_ui(ui, |ui| {
+                    for mode in [
+                        ShortLayout::BlurBg,
+                        ShortLayout::CropCenter,
+                        ShortLayout::SplitCamTop,
+                    ] {
+                        if ui
+                            .selectable_value(&mut self.short_layout, mode, mode.label())
+                            .changed()
+                        {
+                            self.persist_session();
+                        }
+                    }
+                });
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.short_title_text)
+                        .hint_text("9:16 baslik bandi (opsiyonel)")
+                        .margin(Margin::symmetric(8, 3))
+                        .desired_width(180.0),
+                )
+                .changed()
+            {
+                self.persist_session();
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{} klip", clips.len()))
@@ -3223,11 +3287,22 @@ impl KickTtsApp {
                                 if primary_button(ui, "9:16 MP4", 94.0).clicked() {
                                     let avi = clip.path.clone();
                                     let wav = clip.audio_path.clone();
+                                    let layout = self.short_layout;
+                                    let title = if self.short_title_text.trim().is_empty() {
+                                        None
+                                    } else {
+                                        Some(self.short_title_text.trim().to_string())
+                                    };
                                     self.clip_status = "9:16 Shorts MP4 uretiliyor...".to_string();
                                     self.clip_status_is_err = false;
                                     let cmd_tx = self.cmd_tx.clone();
                                     std::thread::spawn(move || {
-                                        let msg = match export_vertical_short(&avi, wav.as_deref()) {
+                                        let msg = match export_vertical_short_with_options(
+                                            &avi,
+                                            wav.as_deref(),
+                                            layout,
+                                            title.as_deref(),
+                                        ) {
                                             Ok(out) => OverlayEvent::new(
                                                 "alert",
                                                 format!("9:16 hazir: {}", out.display()),
@@ -3964,6 +4039,67 @@ impl KickTtsApp {
     }
 
     fn render_growth_main(&mut self, ui: &mut egui::Ui) {
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                section_title(ui, "SISTEM DURUMU");
+                ui.add_space(10.0);
+                let kick_ok = !self.chat_bot_token.trim().is_empty();
+                let whisper_ok = if !self.stt_cfg.local_bin.trim().is_empty()
+                    && !self.stt_cfg.local_model.trim().is_empty()
+                {
+                    PathBuf::from(self.stt_cfg.local_bin.trim()).is_file()
+                        && PathBuf::from(self.stt_cfg.local_model.trim()).is_file()
+                } else {
+                    !self.stt_cfg.api_key.trim().is_empty()
+                };
+                status_pill(
+                    ui,
+                    if kick_ok { "Kick OAuth OK" } else { "Kick OAuth Yok" },
+                    if kick_ok { ACCENT } else { WARN },
+                    if kick_ok { ACCENT_DIM } else { WARN_DIM },
+                );
+                ui.add_space(4.0);
+                status_pill(
+                    ui,
+                    if self.health_ffmpeg_ok { "ffmpeg OK" } else { "ffmpeg Yok" },
+                    if self.health_ffmpeg_ok { ACCENT } else { DANGER },
+                    if self.health_ffmpeg_ok { ACCENT_DIM } else { DANGER_DIM },
+                );
+                ui.add_space(4.0);
+                status_pill(
+                    ui,
+                    if whisper_ok { "Whisper OK" } else { "Whisper Yok" },
+                    if whisper_ok { ACCENT } else { WARN },
+                    if whisper_ok { ACCENT_DIM } else { WARN_DIM },
+                );
+                ui.add_space(4.0);
+                let (obs_lbl, obs_fg, obs_bg) = match self.health_obs_ok {
+                    Some(true) => ("OBS OK", ACCENT, ACCENT_DIM),
+                    Some(false) => ("OBS Kapali", DANGER, DANGER_DIM),
+                    None => ("OBS ?", MUTED, INPUT_BG),
+                };
+                status_pill(ui, obs_lbl, obs_fg, obs_bg);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if secondary_button(ui, "Kontrol Et", 88.0).clicked() {
+                        let addr = format!("127.0.0.1:{}", self.obs_ws_port);
+                        let ok = addr
+                            .parse::<std::net::SocketAddr>()
+                            .ok()
+                            .is_some_and(|sa| {
+                                std::net::TcpStream::connect_timeout(
+                                    &sa,
+                                    Duration::from_millis(120),
+                                )
+                                .is_ok()
+                            });
+                        self.health_obs_ok = Some(ok);
+                    }
+                });
+            });
+        });
+
+        ui.add_space(12.0);
+
         let (total_msgs, clips_saved, peak, top_chatters) = {
             let st = self.stats.lock().unwrap();
             (
@@ -4283,6 +4419,21 @@ impl KickTtsApp {
                 {
                     self.persist_session();
                 }
+                ui.label(RichText::new("PTT").size(11.0).color(MUTED));
+                egui::ComboBox::from_id_salt("ptt_hotkey_combo")
+                    .selected_text(hotkey_label(self.stt_cfg.ptt_vk))
+                    .width(64.0)
+                    .show_ui(ui, |ui| {
+                        for &(label, vk) in HOTKEY_OPTIONS {
+                            if ui
+                                .selectable_value(&mut self.stt_cfg.ptt_vk, vk, label)
+                                .changed()
+                            {
+                                self.sync_settings();
+                                self.persist_session();
+                            }
+                        }
+                    });
                 ui.label(RichText::new("Model").size(11.0).color(MUTED));
                 if ui
                     .add(
@@ -4771,13 +4922,13 @@ async fn run_backend(
             let mut prev_ptt = false;
             loop {
                 std::thread::sleep(Duration::from_millis(50));
-                let (mute_vk, skip_vk) = {
+                let (mute_vk, skip_vk, ptt_vk) = {
                     let s = hk_settings.lock().unwrap();
-                    (s.mute_hotkey_vk, s.skip_hotkey_vk)
+                    (s.mute_hotkey_vk, s.skip_hotkey_vk, s.ptt_hotkey_vk)
                 };
                 let mute_now = is_key_down(mute_vk);
                 let skip_now = is_key_down(skip_vk);
-                let ptt_now = is_key_down(0x76); // F7 push-to-talk voice command
+                let ptt_now = is_key_down(ptt_vk);
                 if mute_now && !prev_mute {
                     let _ = hk_ui.send(UiMsg::ToggleMute);
                     hk_ctx.request_repaint();
@@ -5727,8 +5878,31 @@ async fn run_backend(
                 let ui = ui_tx.clone();
                 let ctx = ctx.clone();
                 let tts_ref = tts_tx.clone();
+                let settings_for_refresh = Arc::clone(&live_settings);
                 tokio::spawn(async move {
-                    match dispatch_command_action(&token, broadcaster_id, &action).await {
+                    let mut result = dispatch_command_action(&token, broadcaster_id, &action).await;
+                    if let Err(ref err) = result {
+                        if err.to_string().contains("401") {
+                            let (cid, csec, rt) = {
+                                let s = settings_for_refresh.lock().unwrap();
+                                (
+                                    s.oauth_client_id.clone(),
+                                    s.oauth_client_secret.clone(),
+                                    s.oauth_refresh_token.clone(),
+                                )
+                            };
+                            if !cid.is_empty() && !csec.is_empty() && !rt.is_empty() {
+                                if let Ok(tokens) = refresh_kick_token(&cid, &csec, &rt).await {
+                                    let new_tok = tokens.access_token.clone();
+                                    let _ = ui.send(UiMsg::KickOAuthDone(Ok(tokens)));
+                                    result =
+                                        dispatch_command_action(&new_tok, broadcaster_id, &action)
+                                            .await;
+                                }
+                            }
+                        }
+                    }
+                    match result {
                         Ok(msg) => {
                             let _ = tts_ref.try_send(TtsJob {
                                 text: msg.clone(),

@@ -3,9 +3,31 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use chrono::Local;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::features::ChatLogEntry;
+
+/// Layout mode for 9:16 vertical Shorts/Reels/TikTok exports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ShortLayout {
+    /// Blurred full-bleed background with centered 16:9 clip.
+    #[default]
+    BlurBg,
+    /// Center-cropped full-screen 9:16 zoom.
+    CropCenter,
+    /// Top 35% zoomed corner (webcam area) stacked above bottom 65% game frame.
+    SplitCamTop,
+}
+
+impl ShortLayout {
+    pub fn label(self) -> &'static str {
+        match self {
+            ShortLayout::BlurBg => "Bulanik Arka Plan",
+            ShortLayout::CropCenter => "Tam Ekran Kirpma",
+            ShortLayout::SplitCamTop => "Webcam Ust / Oyun Alt",
+        }
+    }
+}
 
 #[derive(Debug, Serialize)]
 struct ClipSidecar {
@@ -55,9 +77,19 @@ pub fn write_clip_sidecar(
     Ok((json_path, txt_path))
 }
 
-/// Converts a horizontal `.avi` clip (and optional `.wav` mic track) into a 9:16
-/// `1080x1920` `.mp4` ready for TikTok / YouTube Shorts / Instagram Reels using `ffmpeg`.
+/// Converts a horizontal `.avi`/`.mp4` clip (and optional `.wav` mic track) into a 9:16
+/// `1080x1920` `.mp4` using the default `BlurBg` layout.
 pub fn export_vertical_short(avi_path: &Path, audio_path: Option<&Path>) -> Result<PathBuf> {
+    export_vertical_short_with_options(avi_path, audio_path, ShortLayout::BlurBg, None)
+}
+
+/// Converts a horizontal clip into a 9:16 `1080x1920` `.mp4` with layout and optional top title band.
+pub fn export_vertical_short_with_options(
+    avi_path: &Path,
+    audio_path: Option<&Path>,
+    layout: ShortLayout,
+    title_text: Option<&str>,
+) -> Result<PathBuf> {
     if !avi_path.is_file() {
         bail!("Video dosyasi bulunamadi: {}", avi_path.display());
     }
@@ -71,12 +103,38 @@ pub fn export_vertical_short(avi_path: &Path, audio_path: Option<&Path>) -> Resu
         .unwrap_or_else(|| Path::new("."))
         .join(format!("{stem}_9x16.mp4"));
 
-    // Blurred full-bleed background + crisp centered foreground inside 1080x1920
-    let filter = "[0:v]split=2[bg][fg];\
-                  [bg]scale=1080:1920:force_original_aspect_ratio=increase,\
-                  crop=1080:1920,boxblur=24:6[bg_b];\
-                  [fg]scale=1080:1920:force_original_aspect_ratio=decrease[fg_s];\
-                  [bg_b][fg_s]overlay=(W-w)/2:(H-h)/2,format=yuv420p[outv]";
+    let base_filter = match layout {
+        ShortLayout::BlurBg => {
+            "[0:v]split=2[bg][fg];\
+             [bg]scale=1080:1920:force_original_aspect_ratio=increase,\
+             crop=1080:1920,boxblur=24:6[bg_b];\
+             [fg]scale=1080:1920:force_original_aspect_ratio=decrease[fg_s];\
+             [bg_b][fg_s]overlay=(W-w)/2:(H-h)/2,format=yuv420p[basev]"
+        }
+        ShortLayout::CropCenter => {
+            "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,\
+             crop=1080:1920,format=yuv420p[basev]"
+        }
+        ShortLayout::SplitCamTop => {
+            "[0:v]split=2[cam][game];\
+             [cam]crop=iw*0.35:ih*0.35:0:0,scale=1080:672:force_original_aspect_ratio=increase,crop=1080:672[cam_s];\
+             [game]scale=1080:1248:force_original_aspect_ratio=increase,crop=1080:1248[game_s];\
+             [cam_s][game_s]vstack=inputs=2,format=yuv420p[basev]"
+        }
+    };
+
+    let clean_title = title_text
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace('\'', "").replace(':', " "));
+    let filter = if let Some(t) = clean_title {
+        format!(
+            "{base_filter};[basev]drawbox=x=0:y=0:w=1080:h=130:color=black@0.55:t=fill,\
+             drawtext=text='{t}':fontcolor=white:fontsize=44:x=(w-text_w)/2:y=42[outv]"
+        )
+    } else {
+        format!("{base_filter};[basev]null[outv]")
+    };
 
     let mut cmd = Command::new("ffmpeg");
     #[cfg(windows)]
@@ -91,7 +149,7 @@ pub fn export_vertical_short(avi_path: &Path, audio_path: Option<&Path>) -> Resu
     }
     cmd.args([
         "-filter_complex",
-        filter,
+        &filter,
         "-map",
         "[outv]",
     ]);
