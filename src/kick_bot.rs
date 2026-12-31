@@ -332,6 +332,193 @@ async fn fetch_current_user_info(
     Ok((user_id, username))
 }
 
+/// Searches Kick categories by name and returns the top match `(id, name)`.
+pub async fn search_category_id(access_token: &str, query: &str) -> Result<(u64, String)> {
+    let q = query.trim();
+    if q.is_empty() {
+        bail!("Kategori adi bos.");
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let url = format!(
+        "https://api.kick.com/public/v1/categories?q={}&limit=1",
+        url_encode(q)
+    );
+    let resp = client
+        .get(&url)
+        .bearer_auth(access_token.trim())
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .context("Kick kategori aramasi basarisiz")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("Kategori aramasi hatasi (HTTP {status}): {body}");
+    }
+    let body: Value = resp.json().await.context("Gecersiz kategori JSON")?;
+    let id = body
+        .pointer("/data/0/id")
+        .and_then(Value::as_u64)
+        .filter(|&v| v > 0)
+        .with_context(|| format!("Kategori bulunamadi: '{q}'"))?;
+    let name = body
+        .pointer("/data/0/name")
+        .and_then(Value::as_str)
+        .unwrap_or(q)
+        .to_string();
+    Ok((id, name))
+}
+
+/// Updates the authenticated broadcaster's stream title and/or category via `PATCH /public/v1/channels`.
+pub async fn update_channel_stream(
+    access_token: &str,
+    title: Option<&str>,
+    category_id: Option<u64>,
+) -> Result<()> {
+    let mut payload = serde_json::Map::new();
+    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+        payload.insert("stream_title".to_string(), Value::String(t.to_string()));
+    }
+    if let Some(cid) = category_id {
+        payload.insert("category_id".to_string(), json!(cid));
+    }
+    if payload.is_empty() {
+        bail!("Guncellenecek baslik veya kategori yok.");
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let resp = client
+        .patch("https://api.kick.com/public/v1/channels")
+        .bearer_auth(access_token.trim())
+        .header("Accept", "application/json")
+        .json(&Value::Object(payload))
+        .send()
+        .await
+        .context("Kick kanal guncelleme istegi basarisiz")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("Kanal guncelleme hatasi (HTTP {status}): {body}");
+    }
+    Ok(())
+}
+
+async fn resolve_user_id_by_slug(client: &reqwest::Client, access_token: &str, slug: &str) -> Result<u64> {
+    let url = format!(
+        "https://api.kick.com/public/v1/channels?slug={}",
+        url_encode(slug.trim().trim_start_matches('@'))
+    );
+    let resp = client
+        .get(&url)
+        .bearer_auth(access_token.trim())
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .context("Kullanici ID sorgusu basarisiz")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("Kullanici bulunamadi (HTTP {status}): {body}");
+    }
+    let body: Value = resp.json().await.context("Gecersiz kanal JSON")?;
+    body.pointer("/data/0/broadcaster_user_id")
+        .and_then(Value::as_u64)
+        .filter(|&v| v > 0)
+        .with_context(|| format!("'{slug}' icin user_id bulunamadi"))
+}
+
+/// Bans or times out a user via `POST /public/v1/moderation/bans`.
+pub async fn moderate_ban_or_timeout(
+    access_token: &str,
+    broadcaster_id: u64,
+    username: &str,
+    duration_minutes: Option<u32>,
+    reason: Option<&str>,
+) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let target_id = resolve_user_id_by_slug(&client, access_token, username).await?;
+    let mut payload = json!({
+        "broadcaster_user_id": broadcaster_id,
+        "user_id": target_id
+    });
+    if let Some(mins) = duration_minutes {
+        payload["duration"] = json!(mins.clamp(1, 10080));
+    }
+    if let Some(r) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["reason"] = Value::String(r.to_string());
+    }
+    let resp = client
+        .post("https://api.kick.com/public/v1/moderation/bans")
+        .bearer_auth(access_token.trim())
+        .header("Accept", "application/json")
+        .json(&payload)
+        .send()
+        .await
+        .context("Kick ban/timeout istegi basarisiz")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("Moderasyon hatasi (HTTP {status}): {body}");
+    }
+    Ok(())
+}
+
+/// Executes an expanded voice/bot action (`/oyun`, `/baslik`, `/ban`, `/timeout`, or plain chat message).
+pub async fn dispatch_command_action(
+    access_token: &str,
+    broadcaster_id: u64,
+    action: &str,
+) -> Result<String> {
+    let trimmed = action.trim();
+    if trimmed.is_empty() {
+        bail!("Bos komut.");
+    }
+    let lower = trimmed.to_lowercase();
+
+    for prefix in ["/baslik ", "/title "] {
+        if lower.starts_with(prefix) {
+            let new_title = trimmed[prefix.len()..].trim();
+            update_channel_stream(access_token, Some(new_title), None).await?;
+            return Ok(format!("Yayin basligi guncellendi: {new_title}"));
+        }
+    }
+    for prefix in ["/oyun ", "/game ", "/kategori ", "/category "] {
+        if lower.starts_with(prefix) {
+            let query = trimmed[prefix.len()..].trim();
+            let (cat_id, cat_name) = search_category_id(access_token, query).await?;
+            update_channel_stream(access_token, None, Some(cat_id)).await?;
+            return Ok(format!("Oyun/kategori degisti: {cat_name}"));
+        }
+    }
+    if lower.starts_with("/ban ") {
+        let rest = trimmed["/ban ".len()..].trim();
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let user = parts.next().unwrap_or_default().trim();
+        let reason = parts.next().map(str::trim);
+        moderate_ban_or_timeout(access_token, broadcaster_id, user, None, reason).await?;
+        return Ok(format!("Kalici ban atildi: {user}"));
+    }
+    if lower.starts_with("/timeout ") {
+        let rest = trimmed["/timeout ".len()..].trim();
+        let mut parts = rest.split_whitespace();
+        let user = parts.next().unwrap_or_default();
+        let mins = parts
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(5);
+        moderate_ban_or_timeout(access_token, broadcaster_id, user, Some(mins), None).await?;
+        return Ok(format!("Timeout atildi ({mins} dk): {user}"));
+    }
+
+    send_kick_chat_message(access_token, broadcaster_id, trimmed).await?;
+    Ok(format!("Chate gonderildi: {trimmed}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_broadcaster_id, parse_query_param, url_decode, url_encode};

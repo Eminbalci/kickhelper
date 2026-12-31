@@ -27,13 +27,13 @@ use crate::features::{
 use crate::filter::MessageFilter;
 use crate::kick::{KickEvent, fetch_chatroom_id, fetch_is_live, listen_forever};
 use crate::kick_bot::{
-    OAUTH_REDIRECT_URI, OAuthTokens, parse_broadcaster_id, run_kick_oauth_login,
-    send_kick_chat_message,
+    OAUTH_REDIRECT_URI, OAuthTokens, dispatch_command_action, parse_broadcaster_id,
+    run_kick_oauth_login, send_kick_chat_message,
 };
 use crate::obs_ws::send_obs_request;
 use crate::overlay::{OverlayEvent, OverlayGoal, OverlayPoll, run_overlay_server};
 use crate::shorts_export::{export_vertical_short, write_clip_sidecar};
-use crate::voice_commands::{VoiceCommandRule, match_voice_command};
+use crate::voice_commands::{VoiceCommandRule, default_voice_commands, match_voice_command};
 
 // Palette — refined dark studio look with Kick green accents
 const BG: Color32 = Color32::from_rgb(10, 12, 14);
@@ -212,6 +212,11 @@ enum BackendCmd {
     KickOAuthLogin {
         client_id: String,
         client_secret: String,
+    },
+    ExecuteBotAction {
+        token: String,
+        broadcaster_id: u64,
+        action: String,
     },
 }
 
@@ -3645,9 +3650,25 @@ impl KickTtsApp {
         ui.add_space(12.0);
 
         card_frame().show(ui, |ui| {
-            section_title(ui, "OZEL SES KOMUTLARI (BAN / TIMEOUT / CHAT)");
+            ui.horizontal(|ui| {
+                section_title(ui, "OZEL SES KOMUTLARI (YAYIN & MODERASYON)");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if secondary_button(ui, "Varsayilanlari Ekle", 142.0).clicked() {
+                        for def in default_voice_commands() {
+                            if !self
+                                .voice_commands
+                                .iter()
+                                .any(|r| r.pattern.eq_ignore_ascii_case(&def.pattern))
+                            {
+                                self.voice_commands.push(def);
+                            }
+                        }
+                        self.persist_session();
+                    }
+                });
+            });
             ui.label(
-                RichText::new("Sablon ornegi: banla {username} {sure}  ->  /ban {username} {sure}. Alttaki kutuda Win+H ile dikte edip Enter'a basabilirsin.")
+                RichText::new("Ornekler: oyunu {oyun} yap -> /oyun {oyun}  |  basligi {baslik} yap -> /baslik {baslik}  |  banla {username} -> /ban {username}  |  sustur {username} {sure} -> /timeout {username} {sure}. Alttaki kutuda Win+H ile konusup Enter'a basabilirsin.")
                     .size(11.0)
                     .color(MUTED),
             );
@@ -3728,12 +3749,12 @@ impl KickTtsApp {
                 if let Some((_, expanded)) = match_voice_command(&self.voice_commands, &spoken) {
                     match parse_broadcaster_id(&self.chat_bot_broadcaster_id) {
                         Ok(bid) if !self.chat_bot_token.trim().is_empty() => {
-                            let _ = self.cmd_tx.send(BackendCmd::SendChatMessage {
+                            let _ = self.cmd_tx.send(BackendCmd::ExecuteBotAction {
                                 token: self.chat_bot_token.clone(),
                                 broadcaster_id: bid,
-                                text: expanded.clone(),
+                                action: expanded.clone(),
                             });
-                            self.vc_status = format!("Gonderildi: {expanded}");
+                            self.vc_status = format!("Calistiriliyor: {expanded}");
                             self.vc_status_is_err = false;
                             self.vc_test_input.clear();
                         }
@@ -4974,6 +4995,25 @@ async fn run_backend(
                         .await
                         .map_err(|e| format!("{e}"));
                     let _ = ui.send(UiMsg::KickOAuthDone(res));
+                    ctx.request_repaint();
+                });
+            }
+            BackendCmd::ExecuteBotAction {
+                token,
+                broadcaster_id,
+                action,
+            } => {
+                let ui = ui_tx.clone();
+                let ctx = ctx.clone();
+                tokio::spawn(async move {
+                    match dispatch_command_action(&token, broadcaster_id, &action).await {
+                        Ok(msg) => {
+                            let _ = ui.send(UiMsg::ChatBotStatus(msg, false));
+                        }
+                        Err(err) => {
+                            let _ = ui.send(UiMsg::ChatBotStatus(format!("{err}"), true));
+                        }
+                    }
                     ctx.request_repaint();
                 });
             }

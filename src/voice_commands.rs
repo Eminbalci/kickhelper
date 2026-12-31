@@ -20,6 +20,37 @@ impl Default for VoiceCommandRule {
     }
 }
 
+/// Built-in Turkish stream-management and moderation voice command templates.
+pub fn default_voice_commands() -> Vec<VoiceCommandRule> {
+    vec![
+        VoiceCommandRule {
+            pattern: "oyunu {oyun} yap".to_string(),
+            action: "/oyun {oyun}".to_string(),
+            enabled: true,
+        },
+        VoiceCommandRule {
+            pattern: "kategoriyi {oyun} yap".to_string(),
+            action: "/oyun {oyun}".to_string(),
+            enabled: true,
+        },
+        VoiceCommandRule {
+            pattern: "basligi {baslik} yap".to_string(),
+            action: "/baslik {baslik}".to_string(),
+            enabled: true,
+        },
+        VoiceCommandRule {
+            pattern: "banla {username}".to_string(),
+            action: "/ban {username}".to_string(),
+            enabled: true,
+        },
+        VoiceCommandRule {
+            pattern: "sustur {username} {sure}".to_string(),
+            action: "/timeout {username} {sure}".to_string(),
+            enabled: true,
+        },
+    ]
+}
+
 /// Normalizes Turkish characters and casing for resilient voice-transcript matching.
 fn normalize_text(input: &str) -> String {
     input
@@ -118,6 +149,16 @@ pub fn match_voice_command(
 #[cfg(test)]
 mod tests {
     use super::{VoiceCommandRule, match_voice_command};
+
+    #[test]
+    fn expands_stream_management_templates() {
+        let rules = super::default_voice_commands();
+        let (_, game) = match_voice_command(&rules, "oyunu Minecraft yap").unwrap();
+        assert_eq!(game, "/oyun minecraft");
+        let (_, title) =
+            match_voice_command(&rules, "başlığı Minecraft oynuyoruz yap").unwrap();
+        assert_eq!(title, "/baslik minecraft oynuyoruz");
+    }
 
     #[test]
     fn expands_ban_command_with_placeholders() {
