@@ -1369,6 +1369,42 @@ impl KickTtsApp {
         }
     }
 
+    fn handle_stream_live(&mut self, live: bool) {
+        let was_live = self.stream_is_live;
+        self.stream_is_live = live;
+        if live && self.auto_buffer_on_live {
+            if self.obs_ws_enabled {
+                if !was_live {
+                    let _ = self.cmd_tx.send(BackendCmd::ObsStartReplay {
+                        port: self.obs_ws_port,
+                        password: self.obs_ws_password.clone(),
+                    });
+                    self.clip_status = "Yayin canli — OBS Replay Buffer baslatiliyor...".to_string();
+                    self.clip_status_is_err = false;
+                }
+            } else if !self.clip_engine.is_buffering() {
+                self.clip_cfg.output_dir = PathBuf::from(self.clip_output_text.trim());
+                self.clip_engine.update_config(self.clip_cfg.clone());
+                self.clip_engine.start_buffering();
+                self.clip_status = "Yayin canli — buffer otomatik baslatildi.".to_string();
+                self.clip_status_is_err = false;
+                self.push_feed(FeedEntry {
+                    kind: FeedKind::System,
+                    user: "Klip".to_string(),
+                    text: "Yayin basladi, klip buffer otomatik acildi.".to_string(),
+                    tag: "canli",
+                });
+            }
+        } else if !live && was_live && self.clip_engine.is_buffering() {
+            self.push_feed(FeedEntry {
+                kind: FeedKind::System,
+                user: "Klip".to_string(),
+                text: "Yayin kapandi (buffer manuel kapatilabilir).".to_string(),
+                tag: "bilgi",
+            });
+        }
+    }
+
     fn save_clip_with_sidecar(&mut self, reason: &str) -> Result<crate::clip_recorder::SavedClipInfo> {
         if self.obs_ws_enabled {
             let _ = self.cmd_tx.send(BackendCmd::ObsSaveReplay {
@@ -1727,7 +1763,11 @@ impl KickTtsApp {
                     }
                 }
                 UiMsg::LiveStats(st) => {
+                    let is_live = st.is_live;
                     self.live_stats = st;
+                    if is_live != self.stream_is_live {
+                        self.handle_stream_live(is_live);
+                    }
                 }
                 UiMsg::RewardsLoaded(list) => {
                     self.rewards = list;
@@ -1816,27 +1856,7 @@ impl KickTtsApp {
                     self.clip_status_is_err = is_err;
                 }
                 UiMsg::StreamLive(live) => {
-                    self.stream_is_live = live;
-                    if live && self.auto_buffer_on_live && !self.clip_engine.is_buffering() {
-                        self.clip_cfg.output_dir = PathBuf::from(self.clip_output_text.trim());
-                        self.clip_engine.update_config(self.clip_cfg.clone());
-                        self.clip_engine.start_buffering();
-                        self.clip_status = "Yayin canli — buffer otomatik baslatildi.".to_string();
-                        self.clip_status_is_err = false;
-                        self.push_feed(FeedEntry {
-                            kind: FeedKind::System,
-                            user: "Klip".to_string(),
-                            text: "Yayin basladi, klip buffer otomatik acildi.".to_string(),
-                            tag: "canli",
-                        });
-                    } else if !live && self.clip_engine.is_buffering() {
-                        self.push_feed(FeedEntry {
-                            kind: FeedKind::System,
-                            user: "Klip".to_string(),
-                            text: "Yayin kapandi (buffer manuel kapatilabilir).".to_string(),
-                            tag: "bilgi",
-                        });
-                    }
+                    self.handle_stream_live(live);
                 }
                 UiMsg::ChatClipTrigger { user, reason } => {
                     let is_hype = reason.starts_with("Chat hype");
