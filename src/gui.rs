@@ -25,7 +25,7 @@ use crate::features::{
     PollState, StreamReminder, StreamStats,
 };
 use crate::filter::MessageFilter;
-use crate::kick::{KickEvent, fetch_chatroom_id, fetch_is_live, listen_forever};
+use crate::kick::{KickEvent, fetch_chatroom_id, fetch_followers_count, fetch_is_live, listen_forever};
 use crate::kick_bot::{
     ChannelLiveStats, ChannelRewardInfo, OAUTH_REDIRECT_URI, OAuthTokens, create_channel_reward,
     delete_channel_reward, dispatch_command_action, fetch_channel_live_stats, list_channel_rewards,
@@ -99,6 +99,7 @@ enum UiMsg {
     ChatBotStatus(String, bool),
     KickOAuthDone(std::result::Result<OAuthTokens, String>),
     GoalIncrement { kind: String, amount: u32 },
+    FollowersFetched(u32),
     LiveStats(ChannelLiveStats),
     RewardsLoaded(Vec<ChannelRewardInfo>),
     SttTranscript(std::result::Result<String, String>),
@@ -257,6 +258,11 @@ enum BackendCmd {
     PollLiveStats {
         token: String,
         broadcaster_id: u64,
+    },
+    FetchFollowers {
+        slug: String,
+        token: String,
+        broadcaster_id: Option<u64>,
     },
     FetchRewards {
         token: String,
@@ -1844,8 +1850,28 @@ impl KickTtsApp {
                         self.persist_session();
                     }
                 }
+                UiMsg::FollowersFetched(count) => {
+                    if self.goal_mode == "takip" || self.goal_mode == "ikisi" {
+                        self.goal_current = count;
+                        self.push_goal_overlay();
+                        self.persist_session();
+                        self.push_feed(FeedEntry {
+                            kind: FeedKind::System,
+                            user: "Hedef".to_string(),
+                            text: format!("Takipci sayisi kanaldan guncellendi: {count}"),
+                            tag: "hedef",
+                        });
+                    }
+                }
                 UiMsg::LiveStats(st) => {
                     let is_live = st.is_live;
+                    if let Some(fc) = st.followers_count {
+                        if self.goal_mode == "takip" && (fc as u32) != self.goal_current {
+                            self.goal_current = fc as u32;
+                            self.push_goal_overlay();
+                            self.persist_session();
+                        }
+                    }
                     self.live_stats = st;
                     if is_live != self.stream_is_live {
                         self.handle_stream_live(is_live);
@@ -3825,6 +3851,13 @@ impl KickTtsApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Guncelle").clicked() {
                         goal_changed = true;
+                    }
+                    if ui.small_button("Kanaldan Cek").clicked() {
+                        let _ = self.cmd_tx.send(BackendCmd::FetchFollowers {
+                            slug: self.channel.trim().to_string(),
+                            token: self.chat_bot_token.clone(),
+                            broadcaster_id: parse_broadcaster_id(&self.chat_bot_broadcaster_id).ok(),
+                        });
                     }
                 });
             });
@@ -6463,6 +6496,41 @@ async fn run_backend(
                         let _ = ui.send(UiMsg::LiveStats(st));
                         ctx.request_repaint();
                     }
+                });
+            }
+            BackendCmd::FetchFollowers {
+                slug,
+                token,
+                broadcaster_id,
+            } => {
+                let ui = ui_tx.clone();
+                let ctx = ctx.clone();
+                tokio::spawn(async move {
+                    let mut count: Option<u64> = None;
+                    if let Some(bid) = broadcaster_id {
+                        if !token.trim().is_empty() {
+                            if let Ok(st) = fetch_channel_live_stats(&token, bid).await {
+                                count = st.followers_count;
+                            }
+                        }
+                    }
+                    if count.is_none() && !slug.is_empty() {
+                        if let Ok(fc) = fetch_followers_count(&slug).await {
+                            count = Some(fc);
+                        }
+                    }
+                    if let Some(fc) = count {
+                        let _ = ui.send(UiMsg::FollowersFetched(fc as u32));
+                    } else {
+                        let _ = ui.send(UiMsg::Feed(FeedEntry {
+                            kind: FeedKind::Error,
+                            user: "Hedef".to_string(),
+                            text: "Takipci sayisi kanaldan cekilemedi (Cloudflare 403 olabilir)."
+                                .to_string(),
+                            tag: "hata",
+                        }));
+                    }
+                    ctx.request_repaint();
                 });
             }
             BackendCmd::FetchRewards { token } => {

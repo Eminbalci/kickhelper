@@ -114,6 +114,35 @@ pub async fn fetch_is_live(channel_slug: &str) -> Result<bool> {
     Ok(body.get("livestream").is_some_and(|v| !v.is_null()))
 }
 
+pub async fn fetch_followers_count(channel_slug: &str) -> Result<u64> {
+    let slug = channel_slug.trim().trim_start_matches('@').to_lowercase();
+    if slug.is_empty() {
+        bail!("Kanal adi bos.");
+    }
+    let url = format!("https://kick.com/api/v2/channels/{slug}");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
+             AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+        .build()?;
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/json")
+        .header("Referer", format!("https://kick.com/{slug}"))
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        bail!("Kick API HTTP {}", resp.status());
+    }
+    let body: Value = resp.json().await?;
+    body.get("followers_count")
+        .or_else(|| body.get("follower_count"))
+        .and_then(Value::as_u64)
+        .context("followers_count alani bulunamadi")
+}
+
 pub fn parse_pusher_frame(raw: &str) -> Result<(String, Option<KickEvent>)> {
     let frame: Value = serde_json::from_str(raw)?;
     let event = frame

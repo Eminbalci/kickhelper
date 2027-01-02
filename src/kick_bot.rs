@@ -398,6 +398,7 @@ pub struct ChannelLiveStats {
     pub category_name: String,
     pub stream_title: String,
     pub started_at: Option<String>,
+    pub followers_count: Option<u64>,
 }
 
 /// Fetches live viewer count, title, category, and start time for the broadcaster via `GET /public/v1/channels`.
@@ -440,12 +441,17 @@ pub async fn fetch_channel_live_stats(
         .get("start_time")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
+    let followers_count = item
+        .get("followers_count")
+        .or_else(|| item.get("follower_count"))
+        .and_then(Value::as_u64);
     Ok(ChannelLiveStats {
         is_live,
         viewer_count,
         category_name,
         stream_title,
         started_at,
+        followers_count,
     })
 }
 
