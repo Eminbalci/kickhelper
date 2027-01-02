@@ -1019,6 +1019,7 @@ impl KickTtsApp {
                 chatroom_id: initial_room,
             });
         }
+        let _ = cmd_tx.send(BackendCmd::StartOverlay(saved.overlay_port));
 
         let clip_cfg = ClipRecorderConfig {
             buffer_seconds: saved.clip_buffer_seconds.clamp(5, 60),

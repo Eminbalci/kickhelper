@@ -643,6 +643,21 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     <label>Bildirim Suresi (sn) <span id="durVal">5s</span></label>
     <input id="alert_duration_secs" type="range" min="2" max="15" value="5" />
     <div style="margin-top:12px"><button class="primary" style="width:100%" onclick="saveStyle()">OBS'e Canli Uygula</button></div>
+    <h2>Hedef & Sayac Kontrol</h2>
+    <label>Hedef Basligi</label>
+    <input id="goalTitle" type="text" value="TAKIPCI HEDEFI" />
+    <div class="row" style="margin-top:6px">
+      <input id="goalCur" type="text" value="0" style="width:76px" />
+      <input id="goalTgt" type="text" value="100" style="width:76px" />
+      <button class="primary" onclick="pushGoal(true)">Guncelle</button>
+      <button onclick="pushGoal(false)">Gizle</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button onclick="timerCmd({running:true})">Sayac Baslat</button>
+      <button onclick="timerCmd({running:false})">Duraklat</button>
+      <button onclick="timerCmd({add_secs:300})">+5 dk</button>
+      <button onclick="timerCmd({remaining_secs:3600,running:false})">Sifirla</button>
+    </div>
     <h2>Hizli Test Olaylari</h2>
     <div class="row">
       <button onclick="fireTest('tts')">TTS</button>
@@ -733,6 +748,21 @@ const STUDIO_HTML: &str = r##"<!doctype html>
   }
   function fireTest(kind) {
     fetch("/api/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind }) });
+  }
+  function pushGoal(visible) {
+    fetch("/api/goal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: document.getElementById("goalTitle").value,
+        current: parseInt(document.getElementById("goalCur").value, 10) || 0,
+        target: parseInt(document.getElementById("goalTgt").value, 10) || 100,
+        visible,
+      }),
+    });
+  }
+  function timerCmd(payload) {
+    fetch("/api/timer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   }
 </script>
 </body>
@@ -837,6 +867,29 @@ pub async fn run_overlay_server(
                             let _ = tx.send(OverlayEvent::style_state(style));
                         }
                         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+                    } else if method == "POST" && path == "/api/goal" {
+                        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+                        let goal = OverlayGoal {
+                            title: v.get("title").and_then(serde_json::Value::as_str).unwrap_or("TAKIPCI HEDEFI").to_string(),
+                            current: v.get("current").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32,
+                            target: v.get("target").and_then(serde_json::Value::as_u64).unwrap_or(100).max(1) as u32,
+                            visible: v.get("visible").and_then(serde_json::Value::as_bool).unwrap_or(true),
+                        };
+                        snap.lock().unwrap().goal = Some(goal.clone());
+                        let _ = tx.send(OverlayEvent::goal_state(Some(goal)));
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+                    } else if method == "POST" && path == "/api/timer" {
+                        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+                        let timer_copy = {
+                            let mut s = snap.lock().unwrap();
+                            if let Some(lbl) = v.get("label").and_then(serde_json::Value::as_str) { s.timer.label = lbl.to_string(); }
+                            if let Some(rem) = v.get("remaining_secs").and_then(serde_json::Value::as_i64) { s.timer.remaining_secs = rem.max(0); }
+                            if let Some(add) = v.get("add_secs").and_then(serde_json::Value::as_i64) { s.timer.remaining_secs = (s.timer.remaining_secs + add).max(0); }
+                            if let Some(run) = v.get("running").and_then(serde_json::Value::as_bool) { s.timer.running = run; }
+                            s.timer.clone()
+                        };
+                        let _ = tx.send(OverlayEvent::timer_state(timer_copy));
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
                     } else if method == "POST" && path == "/api/test" {
                         let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
                         let kind = v.get("kind").and_then(serde_json::Value::as_str).unwrap_or("");
@@ -889,7 +942,7 @@ pub async fn run_overlay_server(
                             _ => {}
                         }
                         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
-                    } else if path == "/studio" || path == "/studio/" {
+                    } else if path == "/studio" || path == "/studio/" || path == "/dashboard" || path == "/dashboard/" {
                         let body = STUDIO_HTML.as_bytes();
                         let header = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
