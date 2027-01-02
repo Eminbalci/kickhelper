@@ -8,6 +8,127 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch};
 use tracing::{info, warn};
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebhookTemplate {
+    pub name: String,
+    pub event: String,
+    pub required_fields: String,
+    pub template: String,
+    pub sfx_file: String,
+    pub sfx_delay_secs: f32,
+    pub show_overlay: bool,
+}
+
+impl Default for WebhookTemplate {
+    fn default() -> Self {
+        Self {
+            name: "Genel TTS".to_string(),
+            event: "*".to_string(),
+            required_fields: "text".to_string(),
+            template: "{text}".to_string(),
+            sfx_file: String::new(),
+            sfx_delay_secs: 0.0,
+            show_overlay: true,
+        }
+    }
+}
+
+pub fn default_webhook_templates() -> Vec<WebhookTemplate> {
+    vec![
+        WebhookTemplate {
+            name: "Bagis (Mesajli)".to_string(),
+            event: "donation".to_string(),
+            required_fields: "sender, amount, message".to_string(),
+            template: "{sender}, {amount} gönderdi: {message}".to_string(),
+            sfx_file: String::new(),
+            sfx_delay_secs: 0.0,
+            show_overlay: true,
+        },
+        WebhookTemplate {
+            name: "Bagis (Mesajsiz)".to_string(),
+            event: "donation".to_string(),
+            required_fields: "sender, amount".to_string(),
+            template: "{sender}, {amount} gönderdi. Teşekkürler!".to_string(),
+            sfx_file: String::new(),
+            sfx_delay_secs: 0.0,
+            show_overlay: true,
+        },
+        WebhookTemplate {
+            name: "Genel TTS".to_string(),
+            event: "*".to_string(),
+            required_fields: "text".to_string(),
+            template: "{text}".to_string(),
+            sfx_file: String::new(),
+            sfx_delay_secs: 0.0,
+            show_overlay: false,
+        },
+    ]
+}
+
+fn json_field_str(val: &serde_json::Value) -> Option<String> {
+    match val {
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() { None } else { Some(t.to_string()) }
+        }
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Finds the most specific matching template (exact `event` > `"*"`, more `required_fields` > fewer).
+pub fn match_webhook_template<'a>(
+    templates: &'a [WebhookTemplate],
+    payload: &serde_json::Value,
+) -> Option<&'a WebhookTemplate> {
+    let obj = payload.as_object()?;
+    let ev = obj
+        .get("event")
+        .and_then(json_field_str)
+        .unwrap_or_default()
+        .to_lowercase();
+
+    let mut best: Option<(usize, &'a WebhookTemplate)> = None;
+    for tpl in templates {
+        let tpl_ev = tpl.event.trim().to_lowercase();
+        let exact = !tpl_ev.is_empty() && tpl_ev != "*" && tpl_ev == ev;
+        let wildcard = tpl_ev.is_empty() || tpl_ev == "*";
+        if !exact && !wildcard {
+            continue;
+        }
+        let reqs: Vec<&str> = tpl
+            .required_fields
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let all_ok = reqs
+            .iter()
+            .all(|k| obj.get(*k).and_then(json_field_str).is_some());
+        if !all_ok {
+            continue;
+        }
+        let score = if exact { 1000 } else { 0 } + reqs.len();
+        if best.is_none_or(|(b, _)| score > b) {
+            best = Some((score, tpl));
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
+pub fn render_webhook_template(template: &str, payload: &serde_json::Value) -> String {
+    let mut out = template.to_string();
+    if let Some(obj) = payload.as_object() {
+        for (k, v) in obj {
+            let rep = json_field_str(v).unwrap_or_default();
+            out = out.replace(&format!("{{{k}}}"), &rep);
+        }
+    }
+    out.trim().to_string()
+}
+
 pub type AudioStore = Arc<Mutex<VecDeque<(String, Vec<u8>, &'static str)>>>;
 
 pub fn new_audio_store() -> AudioStore {
@@ -1559,34 +1680,43 @@ const STUDIO_HTML: &str = r##"<!doctype html>
         </div>
         <div class="card">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
-            <h2 style="margin:0">Bagis Webhook API (JSON)</h2>
+            <h2 style="margin:0">Webhook &amp; TTS API (Coklu Sablon)</h2>
             <span class="pill">Aktif</span>
           </div>
-          <p class="hint-top">Dis uygulamadan (MacroDroid, bot vb.) asagidaki JSON'u POST ederek /donation overlay'i, ses efekti ve TTS'i tetikle.</p>
-          <label>Endpoint</label>
-          <input type="text" readonly value="POST http://127.0.0.1:8790/api/donation" />
-          <label>Header</label>
-          <input type="text" readonly value="Content-Type: application/json" />
-          <label>Gonderilecek JSON</label>
-          <textarea id="donJsonBox" rows="5" readonly style="font-family:Consolas,monospace;font-size:12px">{
+          <p class="hint-top">Dis uygulamadan herhangi bir JSON POST et; sistem event ve alanlara uyan en ozel sablonu otomatik secip okur.</p>
+          <label>Endpoints</label>
+          <input type="text" readonly value="POST http://127.0.0.1:8790/api/webhook  (alias: /api/tts, /api/donation)" />
+          <label>Test JSON (istedigin alanlari ekleyebilirsin)</label>
+          <textarea id="donJsonBox" rows="5" style="font-family:var(--font-mono);font-size:12px">{
+  "event": "donation",
   "sender": "Muhammet Emin B",
   "amount": "1 PLN",
   "message": "Yayin harika!"
 }</textarea>
           <div class="row" style="margin-top:8px">
             <button class="btn primary" onclick="navigator.clipboard.writeText(document.getElementById('donJsonBox').value);document.getElementById('revStatus').textContent='JSON kopyalandi.'">JSON Kopyala</button>
-            <button class="btn" onclick="testDonation()">Test Bagis</button>
+            <button class="btn" onclick="testWebhook()">Test Gonder</button>
           </div>
-          <label style="margin-top:12px">TTS Sablonu (mesajli)</label>
-          <input id="donTplMsg" type="text" value="{sender}, {amount} gönderdi: {message}" onchange="pushPatch({donation_tts_template:this.value})" />
-          <label>TTS Sablonu (mesajsiz)</label>
-          <input id="donTplEmpty" type="text" value="{sender}, {amount} gönderdi. Teşekkürler!" onchange="pushPatch({donation_tts_no_msg_template:this.value})" />
-          <label>Bagis Ses Dosyasi (tam yol veya !soundboard)</label>
-          <input id="donSfx" type="text" placeholder="ornek: C:\ses\bagis.mp3 veya !bagis" onchange="pushPatch({donation_sfx_file:this.value})" />
-          <label>Ses -> TTS Gecikmesi <span id="donSfxDlyVal">0.0s</span></label>
-          <input id="donSfxDly" type="range" min="0" max="10" step="0.5" value="0" oninput="document.getElementById('donSfxDlyVal').textContent=parseFloat(this.value).toFixed(1)+'s'" onchange="pushPatch({donation_sfx_delay_secs:parseFloat(this.value)})" />
           <div id="revStatus" class="status" style="margin-top:6px"></div>
-          <div style="font-size:11px;color:var(--text-muted);margin-top:6px">Not: message alani opsiyoneldir. Bos birakirsan sadece gonderen + tutar ekrana cikar ve TTS ile okunur.</div>
+
+          <h2 style="margin-top:16px">Kayitli TTS Sablonlari</h2>
+          <div id="whTplList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px"></div>
+
+          <h2>+ Yeni Sablon Ekle</h2>
+          <div class="row">
+            <div style="flex:1"><label>Ad</label><input id="whName" type="text" placeholder="Raid Bildirimi" /></div>
+            <div style="width:120px"><label>Event (* = hepsi)</label><input id="whEvent" type="text" value="*" placeholder="donation" /></div>
+          </div>
+          <label>Zorunlu Alanlar (virgulle, ornek: sender, amount)</label>
+          <input id="whReq" type="text" placeholder="sender, viewers" />
+          <label>TTS Sablonu (herhangi bir {alan} kullanabilirsin)</label>
+          <input id="whTpl" type="text" placeholder="{sender}, {viewers} kisiyle baskin yapti!" />
+          <div class="row">
+            <div style="flex:1"><label>Ses Dosyasi (opsiyonel)</label><input id="whSfx" type="text" placeholder="!ses veya C:\ses.mp3" /></div>
+            <div style="width:110px"><label>Gecikme (sn)</label><input id="whDly" type="number" step="0.5" min="0" max="15" value="0" /></div>
+          </div>
+          <label class="chk"><input id="whOv" type="checkbox" checked /> Overlay'de goster (/donation veya /alert)</label>
+          <button class="btn primary" style="width:100%;margin-top:6px" onclick="addWebhookTpl()">Sablon Ekle</button>
         </div>
         <div class="card">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
@@ -1727,13 +1857,62 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     });
     document.getElementById("costreamStatus").textContent = enabled ? "Baglaniyor: " + (channels || "-") : "Ortak yayin kapatildi";
   }
-  function testDonation() {
-    fetch("/api/donation", {
+  let whTemplates = [];
+  function renderWhTemplates() {
+    const box = document.getElementById("whTplList");
+    if (!box) return;
+    if (!whTemplates.length) {
+      box.innerHTML = `<div class="hint-top">Henuz sablon yok.</div>`;
+      return;
+    }
+    box.innerHTML = whTemplates.map((t, i) =>
+      `<div class="fmsg" style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
+        <div style="min-width:0;flex:1">
+          <div><b>${t.name}</b> <span class="pill" style="font-size:9.5px">${t.event || "*"}</span></div>
+          <div style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);margin-top:2px">Alanlar: ${t.required_fields || "-"}</div>
+          <div style="font-size:12px;margin-top:3px">${t.template}</div>
+          ${t.sfx_file ? `<div style="font-size:11px;color:var(--accent);margin-top:2px">SFX: ${t.sfx_file} (${t.sfx_delay_secs || 0}s)</div>` : ""}
+        </div>
+        <button class="btn danger" style="padding:4px 9px" onclick="removeWebhookTpl(${i})">Sil</button>
+      </div>`
+    ).join("");
+  }
+  function addWebhookTpl() {
+    const name = document.getElementById("whName").value.trim();
+    const tpl = document.getElementById("whTpl").value.trim();
+    if (!name || !tpl) {
+      document.getElementById("revStatus").textContent = "Ad ve TTS sablonu zorunlu.";
+      return;
+    }
+    whTemplates.push({
+      name,
+      event: document.getElementById("whEvent").value.trim() || "*",
+      required_fields: document.getElementById("whReq").value.trim(),
+      template: tpl,
+      sfx_file: document.getElementById("whSfx").value.trim(),
+      sfx_delay_secs: parseFloat(document.getElementById("whDly").value) || 0,
+      show_overlay: document.getElementById("whOv").checked,
+    });
+    document.getElementById("whName").value = "";
+    document.getElementById("whReq").value = "";
+    document.getElementById("whTpl").value = "";
+    document.getElementById("whSfx").value = "";
+    renderWhTemplates();
+    pushPatch({ webhook_templates: whTemplates });
+    document.getElementById("revStatus").textContent = "Sablon kaydedildi.";
+  }
+  function removeWebhookTpl(idx) {
+    whTemplates.splice(idx, 1);
+    renderWhTemplates();
+    pushPatch({ webhook_templates: whTemplates });
+  }
+  function testWebhook() {
+    fetch("/api/webhook", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: document.getElementById("donJsonBox").value,
     });
-    document.getElementById("revStatus").textContent = "Test bagis gonderildi.";
+    document.getElementById("revStatus").textContent = "Webhook gonderildi.";
   }
   function saveAlertCfg() {
     pushPatch({
@@ -1795,12 +1974,9 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       document.getElementById("chkAlerts").checked = ex.alerts_enabled !== false;
       if (ex.tts_msg_template) document.getElementById("ttsMsgTpl").value = ex.tts_msg_template;
       document.getElementById("chkAudioOverlay").checked = !!ex.audio_overlay_only;
-      if (ex.donation_tts_template) document.getElementById("donTplMsg").value = ex.donation_tts_template;
-      if (ex.donation_tts_no_msg_template) document.getElementById("donTplEmpty").value = ex.donation_tts_no_msg_template;
-      if (ex.donation_sfx_file) document.getElementById("donSfx").value = ex.donation_sfx_file;
-      if (typeof ex.donation_sfx_delay_secs === "number") {
-        document.getElementById("donSfxDly").value = ex.donation_sfx_delay_secs;
-        document.getElementById("donSfxDlyVal").textContent = ex.donation_sfx_delay_secs.toFixed(1) + "s";
+      if (Array.isArray(ex.webhook_templates)) {
+        whTemplates = ex.webhook_templates;
+        renderWhTemplates();
       }
       if (ex.follow_alert) {
         if (ex.follow_alert.tts_template) document.getElementById("folTpl").value = ex.follow_alert.tts_template;
@@ -2213,36 +2389,45 @@ pub async fn run_overlay_server(
                         };
                         let _ = tx.send(OverlayEvent::timer_state(timer_copy));
                         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
-                    } else if method == "POST" && path == "/api/donation" {
-                        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
-                        let sender = v.get("sender").and_then(serde_json::Value::as_str).unwrap_or("Bir izleyici").trim().to_string();
-                        let amount = v.get("amount").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
-                        let message = v.get("message").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
-                        let display = if message.is_empty() {
-                            format!("{sender}, {amount} gönderdi. Teşekkürler!")
-                        } else {
-                            format!("{sender}, {amount} gönderdi: {message}")
-                        };
-                        {
-                            let mut s = snap.lock().unwrap();
-                            s.latest.gifter = if amount.is_empty() { sender.clone() } else { format!("{sender} ({amount})") };
-                            let _ = tx.send(OverlayEvent::latest_state(s.latest.clone()));
+                    } else if method == "POST" && matches!(path, "/api/donation" | "/api/webhook" | "/api/tts") {
+                        let mut v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+                        if path == "/api/donation" {
+                            if let Some(obj) = v.as_object_mut() {
+                                obj.entry("event".to_string())
+                                    .or_insert_with(|| serde_json::Value::String("donation".to_string()));
+                            }
                         }
-                        let _ = tx.send(OverlayEvent {
-                            kind: "donation",
-                            text: message.clone(),
-                            user: Some(sender.clone()),
-                            tag: Some(amount.clone()),
-                            poll: None,
-                            goal: None,
-                            style: None,
-                            counters: None,
-                            latest: None,
-                            timer: None,
-                        });
+                        let ev_name = v
+                            .get("event")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_lowercase();
+                        if ev_name == "donation" || path == "/api/donation" {
+                            let sender = v.get("sender").and_then(serde_json::Value::as_str).unwrap_or("Bir izleyici").trim().to_string();
+                            let amount = v.get("amount").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
+                            let message = v.get("message").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
+                            {
+                                let mut s = snap.lock().unwrap();
+                                s.latest.gifter = if amount.is_empty() { sender.clone() } else { format!("{sender} ({amount})") };
+                                let _ = tx.send(OverlayEvent::latest_state(s.latest.clone()));
+                            }
+                            let _ = tx.send(OverlayEvent {
+                                kind: "donation",
+                                text: message,
+                                user: Some(sender),
+                                tag: Some(amount),
+                                poll: None,
+                                goal: None,
+                                style: None,
+                                counters: None,
+                                latest: None,
+                                timer: None,
+                            });
+                        }
                         let _ = action_tx.send(WebAction {
-                            action: "donation_tts".to_string(),
-                            text: display,
+                            action: "webhook_dispatch".to_string(),
+                            text: String::new(),
                             channel: String::new(),
                             chatroom_id: None,
                             scene: String::new(),
@@ -2253,11 +2438,7 @@ pub async fn run_overlay_server(
                             read_username: None,
                             greeter_enabled: None,
                             ducking_enabled: None,
-                            settings: serde_json::json!({
-                                "sender": sender,
-                                "amount": amount,
-                                "message": message,
-                            }),
+                            settings: v,
                         });
                         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
                     } else if method == "POST" && path == "/api/test" {
@@ -2352,7 +2533,33 @@ pub async fn run_overlay_server(
 
 #[cfg(test)]
 mod tests {
-    use super::OverlayStyle;
+    use super::{OverlayStyle, default_webhook_templates, match_webhook_template, render_webhook_template};
+
+    #[test]
+    fn matches_most_specific_webhook_template() {
+        let tpls = default_webhook_templates();
+        let with_msg = serde_json::json!({
+            "event": "donation",
+            "sender": "Ali",
+            "amount": "5 PLN",
+            "message": "GG"
+        });
+        let m1 = match_webhook_template(&tpls, &with_msg).expect("msg template");
+        assert_eq!(m1.name, "Bagis (Mesajli)");
+        assert_eq!(render_webhook_template(&m1.template, &with_msg), "Ali, 5 PLN gönderdi: GG");
+
+        let no_msg = serde_json::json!({
+            "event": "donation",
+            "sender": "Ali",
+            "amount": "5 PLN"
+        });
+        let m2 = match_webhook_template(&tpls, &no_msg).expect("no-msg template");
+        assert_eq!(m2.name, "Bagis (Mesajsiz)");
+
+        let generic = serde_json::json!({ "text": "Merhaba yayin!" });
+        let m3 = match_webhook_template(&tpls, &generic).expect("generic template");
+        assert_eq!(render_webhook_template(&m3.template, &generic), "Merhaba yayin!");
+    }
 
     #[test]
     fn overlay_style_defaults_are_valid() {

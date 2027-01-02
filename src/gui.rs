@@ -30,8 +30,9 @@ use crate::kick_bot::{
 use crate::obs_ws::{send_obs_request, send_obs_request_with_data};
 use crate::overlay::{
     AudioStore, OverlayCounters, OverlayEvent, OverlayGoal, OverlayLatest, OverlayPoll,
-    OverlayStyle, WebAction, WebAppState, encode_wav_i16, new_audio_store, push_audio_blob,
-    run_overlay_server,
+    OverlayStyle, WebAction, WebAppState, WebhookTemplate, default_webhook_templates,
+    encode_wav_i16, match_webhook_template, new_audio_store, push_audio_blob,
+    render_webhook_template, run_overlay_server,
 };
 use crate::shorts_export::{ShortLayout, export_vertical_short, write_clip_sidecar};
 use crate::stt::{SttConfig, burn_subtitles_into_video, generate_clip_srt};
@@ -148,6 +149,7 @@ struct LiveSettings {
     donation_tts_no_msg_template: String,
     donation_sfx_file: String,
     donation_sfx_delay_secs: f32,
+    webhook_templates: Vec<WebhookTemplate>,
     greeter_enabled: bool,
     minigames_enabled: bool,
     poll_separator: String,
@@ -317,6 +319,7 @@ struct SavedSession {
     donation_tts_no_msg_template: String,
     donation_sfx_file: String,
     donation_sfx_delay_secs: f32,
+    webhook_templates: Vec<WebhookTemplate>,
     greeter_enabled: bool,
     minigames_enabled: bool,
     poll_separator: String,
@@ -422,6 +425,7 @@ impl Default for SavedSession {
             donation_tts_no_msg_template: "{sender}, {amount} gönderdi. Teşekkürler!".to_string(),
             donation_sfx_file: String::new(),
             donation_sfx_delay_secs: 0.0,
+            webhook_templates: default_webhook_templates(),
             greeter_enabled: true,
             minigames_enabled: true,
             poll_separator: ",,".to_string(),
@@ -798,6 +802,7 @@ struct KickTtsApp {
     donation_tts_no_msg_template: String,
     donation_sfx_file: String,
     donation_sfx_delay_secs: f32,
+    webhook_templates: Vec<WebhookTemplate>,
     greeter_enabled: bool,
     minigames_enabled: bool,
     poll_separator: String,
@@ -953,6 +958,11 @@ impl KickTtsApp {
             donation_tts_no_msg_template: saved.donation_tts_no_msg_template.clone(),
             donation_sfx_file: saved.donation_sfx_file.clone(),
             donation_sfx_delay_secs: saved.donation_sfx_delay_secs.clamp(0.0, 15.0),
+            webhook_templates: if saved.webhook_templates.is_empty() {
+                default_webhook_templates()
+            } else {
+                saved.webhook_templates.clone()
+            },
             greeter_enabled: saved.greeter_enabled,
             minigames_enabled: saved.minigames_enabled,
             poll_separator: saved.poll_separator.clone(),
@@ -1120,6 +1130,11 @@ impl KickTtsApp {
             donation_tts_no_msg_template: saved.donation_tts_no_msg_template,
             donation_sfx_file: saved.donation_sfx_file,
             donation_sfx_delay_secs: saved.donation_sfx_delay_secs.clamp(0.0, 15.0),
+            webhook_templates: if saved.webhook_templates.is_empty() {
+                default_webhook_templates()
+            } else {
+                saved.webhook_templates
+            },
             greeter_enabled: saved.greeter_enabled,
             minigames_enabled: saved.minigames_enabled,
             poll_separator: saved.poll_separator.clone(),
@@ -1275,6 +1290,7 @@ impl KickTtsApp {
             donation_tts_no_msg_template: self.donation_tts_no_msg_template.clone(),
             donation_sfx_file: self.donation_sfx_file.trim().to_string(),
             donation_sfx_delay_secs: self.donation_sfx_delay_secs,
+            webhook_templates: self.webhook_templates.clone(),
             greeter_enabled: self.greeter_enabled,
             minigames_enabled: self.minigames_enabled,
             poll_separator: self.poll_separator.trim().to_string(),
@@ -1369,6 +1385,11 @@ impl KickTtsApp {
         self.donation_tts_no_msg_template = s.donation_tts_no_msg_template;
         self.donation_sfx_file = s.donation_sfx_file;
         self.donation_sfx_delay_secs = s.donation_sfx_delay_secs.clamp(0.0, 15.0);
+        self.webhook_templates = if s.webhook_templates.is_empty() {
+            default_webhook_templates()
+        } else {
+            s.webhook_templates
+        };
         self.greeter_enabled = s.greeter_enabled;
         self.minigames_enabled = s.minigames_enabled;
         self.poll_separator = s.poll_separator;
@@ -1451,6 +1472,7 @@ impl KickTtsApp {
         ex.insert("donation_tts_no_msg_template".into(), serde_json::json!(self.donation_tts_no_msg_template));
         ex.insert("donation_sfx_file".into(), serde_json::json!(self.donation_sfx_file));
         ex.insert("donation_sfx_delay_secs".into(), serde_json::json!(self.donation_sfx_delay_secs));
+        ex.insert("webhook_templates".into(), serde_json::json!(self.webhook_templates));
         ex.insert("follow_alert".into(), serde_json::json!(self.follow_alert));
         ex.insert("sub_alert".into(), serde_json::json!(self.sub_alert));
         ex.insert("tts_perms".into(), serde_json::json!(self.tts_perms));
@@ -1522,6 +1544,11 @@ impl KickTtsApp {
                     if let Some(v) = obj.get("donation_tts_no_msg_template").and_then(|x| x.as_str()) { self.donation_tts_no_msg_template = v.to_string(); }
                     if let Some(v) = obj.get("donation_sfx_file").and_then(|x| x.as_str()) { self.donation_sfx_file = v.trim().to_string(); }
                     if let Some(v) = obj.get("donation_sfx_delay_secs").and_then(|x| x.as_f64()) { self.donation_sfx_delay_secs = (v as f32).clamp(0.0, 15.0); }
+                    if let Some(v) = obj.get("webhook_templates") {
+                        if let Ok(tpls) = serde_json::from_value::<Vec<WebhookTemplate>>(v.clone()) {
+                            self.webhook_templates = tpls;
+                        }
+                    }
                     if let Some(v) = obj.get("follow_alert") {
                         if let Ok(fa) = serde_json::from_value::<AlertActionConfig>(v.clone()) {
                             self.follow_alert = fa;
@@ -1721,6 +1748,7 @@ impl KickTtsApp {
         s.donation_tts_no_msg_template = self.donation_tts_no_msg_template.clone();
         s.donation_sfx_file = self.donation_sfx_file.trim().to_string();
         s.donation_sfx_delay_secs = self.donation_sfx_delay_secs;
+        s.webhook_templates = self.webhook_templates.clone();
         s.greeter_enabled = self.greeter_enabled;
         s.minigames_enabled = self.minigames_enabled;
         s.poll_separator = self.poll_separator.trim().to_string();
@@ -3727,20 +3755,35 @@ async fn run_backend(
                             | "costream_sync" => {
                                 let _ = act_ui.send(UiMsg::WebActionPatch(act));
                             }
-                            "donation_tts" => {
-                                let (tpl_msg, tpl_empty, sfx_file, sfx_delay, sb_dir, sb_vol, sb_dev, out_dev) = {
+                            "webhook_dispatch" => {
+                                let (templates, sb_dir, sb_vol, sb_dev, out_dev, overlay_audio) = {
                                     let s = act_settings.lock().unwrap();
                                     (
-                                        s.donation_tts_template.clone(),
-                                        s.donation_tts_no_msg_template.clone(),
-                                        s.donation_sfx_file.trim().to_string(),
-                                        s.donation_sfx_delay_secs,
+                                        s.webhook_templates.clone(),
                                         s.soundboard_dir.clone(),
                                         s.soundboard_volume,
                                         s.soundboard_device,
                                         s.device.clone(),
+                                        s.audio_overlay_only,
                                     )
                                 };
+                                let Some(matched) = match_webhook_template(&templates, &act.settings) else {
+                                    warn!("Webhook payload matched no template: {}", act.settings);
+                                    continue;
+                                };
+                                let spoken = render_webhook_template(&matched.template, &act.settings);
+                                let sfx_file = matched.sfx_file.trim().to_string();
+                                let sfx_delay = matched.sfx_delay_secs;
+                                let ev_name = act
+                                    .settings
+                                    .get("event")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_lowercase();
+                                if matched.show_overlay && ev_name != "donation" && !spoken.is_empty() {
+                                    let _ = act_overlay.send(OverlayEvent::new("alert", spoken.clone()));
+                                }
                                 let mut played_sfx = false;
                                 if !sfx_file.is_empty() {
                                     let direct = PathBuf::from(&sfx_file);
@@ -3760,7 +3803,6 @@ async fn run_backend(
                                         None
                                     };
                                     if let Some(path) = target {
-                                        let overlay_audio = act_settings.lock().unwrap().audio_overlay_only;
                                         if overlay_audio {
                                             if let Ok(bytes) = std::fs::read(&path) {
                                                 let mime = match path
@@ -3786,17 +3828,6 @@ async fn run_backend(
                                         }
                                     }
                                 }
-                                let spoken = if let Some(obj) = act.settings.as_object() {
-                                    let sender = obj.get("sender").and_then(|v| v.as_str()).unwrap_or("Bir izleyici");
-                                    let amount = obj.get("amount").and_then(|v| v.as_str()).unwrap_or("");
-                                    let message = obj.get("message").and_then(|v| v.as_str()).unwrap_or("").trim();
-                                    let tpl = if message.is_empty() { &tpl_empty } else { &tpl_msg };
-                                    tpl.replace("{sender}", sender)
-                                        .replace("{amount}", amount)
-                                        .replace("{message}", message)
-                                } else {
-                                    act.text.clone()
-                                };
                                 if !spoken.trim().is_empty() {
                                     let tts_clone = act_tts.clone();
                                     if played_sfx && sfx_delay > 0.05 {
