@@ -33,13 +33,14 @@ use crate::kick_bot::{
 };
 use crate::obs_ws::{send_obs_request, send_obs_request_with_data};
 use crate::overlay::{
-    OverlayCounters, OverlayEvent, OverlayGoal, OverlayLatest, OverlayPoll, OverlayStyle,
-    WebAction, WebAppState, run_overlay_server,
+    AudioStore, OverlayCounters, OverlayEvent, OverlayGoal, OverlayLatest, OverlayPoll,
+    OverlayStyle, WebAction, WebAppState, encode_wav_i16, new_audio_store, push_audio_blob,
+    run_overlay_server,
 };
 use crate::shorts_export::{
     ShortLayout, export_vertical_short, export_vertical_short_with_options, write_clip_sidecar,
 };
-use crate::stt::{SttConfig, burn_subtitles_into_video, generate_clip_srt, record_mic_wav, transcribe_file};
+use crate::stt::{SttConfig, burn_subtitles_into_video, generate_clip_srt};
 use crate::voice_commands::{VoiceCommandRule, default_voice_commands, match_voice_command};
 
 // Palette — refined dark studio look with Kick green accents
@@ -189,6 +190,7 @@ struct LiveSettings {
     device: Option<String>,
     read_username: bool,
     muted: bool,
+    audio_overlay_only: bool,
     vip_speed_mult: f32,
     tts_perms: RolePermissions,
     ducking_enabled: bool,
@@ -335,6 +337,7 @@ struct SavedSession {
     ducking_enabled: bool,
     ducking_level: f32,
     alerts_enabled: bool,
+    audio_overlay_only: bool,
     costream_enabled: bool,
     costream_channels: String,
     costream_prefix: bool,
@@ -430,6 +433,7 @@ impl Default for SavedSession {
             ducking_enabled: false,
             ducking_level: 0.35,
             alerts_enabled: true,
+            audio_overlay_only: false,
             costream_enabled: false,
             costream_channels: String::new(),
             costream_prefix: true,
@@ -832,6 +836,7 @@ struct KickTtsApp {
     ducking_enabled: bool,
     ducking_level: f32,
     alerts_enabled: bool,
+    audio_overlay_only: bool,
     costream_enabled: bool,
     costream_channels: String,
     costream_prefix: bool,
@@ -1014,6 +1019,7 @@ impl KickTtsApp {
             device: selected_device_idx.map(|i| i.to_string()),
             read_username: saved.read_username,
             muted: saved.muted,
+            audio_overlay_only: saved.audio_overlay_only,
             vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
             tts_perms: saved.tts_perms,
             ducking_enabled: saved.ducking_enabled,
@@ -1160,6 +1166,7 @@ impl KickTtsApp {
             ducking_enabled: saved.ducking_enabled,
             ducking_level: saved.ducking_level.clamp(0.05, 0.95),
             alerts_enabled: saved.alerts_enabled,
+            audio_overlay_only: saved.audio_overlay_only,
             costream_enabled: saved.costream_enabled,
             costream_channels: saved.costream_channels,
             costream_prefix: saved.costream_prefix,
@@ -1311,6 +1318,7 @@ impl KickTtsApp {
             ducking_enabled: self.ducking_enabled,
             ducking_level: self.ducking_level,
             alerts_enabled: self.alerts_enabled,
+            audio_overlay_only: self.audio_overlay_only,
             costream_enabled: self.costream_enabled,
             costream_channels: self.costream_channels.trim().to_string(),
             costream_prefix: self.costream_prefix,
@@ -1507,6 +1515,7 @@ impl KickTtsApp {
         ex.insert("vip_speed_mult".into(), serde_json::json!(self.vip_speed_mult));
         ex.insert("ducking_level".into(), serde_json::json!(self.ducking_level));
         ex.insert("alerts_enabled".into(), serde_json::json!(self.alerts_enabled));
+        ex.insert("audio_overlay_only".into(), serde_json::json!(self.audio_overlay_only));
         ex.insert("costream_enabled".into(), serde_json::json!(self.costream_enabled));
         ex.insert("costream_channels".into(), serde_json::json!(self.costream_channels));
         ex.insert("costream_prefix".into(), serde_json::json!(self.costream_prefix));
@@ -1574,6 +1583,7 @@ impl KickTtsApp {
                     if let Some(v) = obj.get("vip_speed_mult").and_then(|x| x.as_f64()) { self.vip_speed_mult = (v as f32).clamp(0.5, 2.0); }
                     if let Some(v) = obj.get("ducking_level").and_then(|x| x.as_f64()) { self.ducking_level = (v as f32).clamp(0.05, 0.95); }
                     if let Some(v) = obj.get("alerts_enabled").and_then(|x| x.as_bool()) { self.alerts_enabled = v; }
+                    if let Some(v) = obj.get("audio_overlay_only").and_then(|x| x.as_bool()) { self.audio_overlay_only = v; }
                     if let Some(v) = obj.get("costream_enabled").and_then(|x| x.as_bool()) { self.costream_enabled = v; }
                     if let Some(v) = obj.get("costream_channels").and_then(|x| x.as_str()) { self.costream_channels = v.to_string(); }
                     if let Some(v) = obj.get("costream_prefix").and_then(|x| x.as_bool()) { self.costream_prefix = v; }
@@ -1757,6 +1767,7 @@ impl KickTtsApp {
         s.device = self.selected_device_idx.map(|i| i.to_string());
         s.read_username = self.read_username;
         s.muted = self.muted;
+        s.audio_overlay_only = self.audio_overlay_only;
         s.vip_speed_mult = self.vip_speed_mult;
         s.tts_perms = self.tts_perms;
         s.ducking_enabled = self.ducking_enabled;
@@ -2316,19 +2327,7 @@ impl KickTtsApp {
                         tag: "srt",
                     });
                 }
-                UiMsg::TriggerPtt => {
-                    if !self.stt_recording {
-                        self.stt_recording = true;
-                        self.stt_stop.store(false, Ordering::Relaxed);
-                        self.vc_status = "F7: Mikrofon dinleniyor (4 sn)...".to_string();
-                        self.vc_status_is_err = false;
-                        let _ = self.cmd_tx.send(BackendCmd::RunSttMic {
-                            cfg: self.stt_cfg.clone(),
-                            stop: Arc::clone(&self.stt_stop),
-                            max_secs: 4.0,
-                        });
-                    }
-                }
+                UiMsg::TriggerPtt => {}
                 UiMsg::ChatMessageId { key, id } => {
                     if self.chat_msg_ids.len() > 400 {
                         self.chat_msg_ids.clear();
@@ -5622,16 +5621,15 @@ async fn run_backend(
         .spawn(move || {
             let mut prev_mute = false;
             let mut prev_skip = false;
-            let mut prev_ptt = false;
+            let prev_ptt = false;
             loop {
                 std::thread::sleep(Duration::from_millis(50));
-                let (mute_vk, skip_vk, ptt_vk) = {
+                let (mute_vk, skip_vk) = {
                     let s = hk_settings.lock().unwrap();
-                    (s.mute_hotkey_vk, s.skip_hotkey_vk, s.ptt_hotkey_vk)
+                    (s.mute_hotkey_vk, s.skip_hotkey_vk)
                 };
                 let mute_now = is_key_down(mute_vk);
                 let skip_now = is_key_down(skip_vk);
-                let ptt_now = is_key_down(ptt_vk);
                 if mute_now && !prev_mute {
                     let _ = hk_ui.send(UiMsg::ToggleMute);
                     hk_ctx.request_repaint();
@@ -5639,16 +5637,13 @@ async fn run_backend(
                 if skip_now && !prev_skip {
                     hk_cancel.store(true, Ordering::Relaxed);
                     let _ = hk_ui.send(UiMsg::Idle);
+                    let _ = hk_overlay.send(OverlayEvent::new("stop_audio", ""));
                     let _ = hk_overlay.send(OverlayEvent::new("idle", ""));
-                    hk_ctx.request_repaint();
-                }
-                if ptt_now && !prev_ptt {
-                    let _ = hk_ui.send(UiMsg::TriggerPtt);
                     hk_ctx.request_repaint();
                 }
                 prev_mute = mute_now;
                 prev_skip = skip_now;
-                prev_ptt = ptt_now;
+                let _ = prev_ptt;
             }
         })
         .ok();
@@ -5657,6 +5652,8 @@ async fn run_backend(
     let fp16 = cfg.fp16;
     let worker_settings = Arc::clone(&live_settings);
     let worker_cancel = Arc::clone(&cancel_flag);
+    let audio_store: AudioStore = new_audio_store();
+    let worker_audio_store = Arc::clone(&audio_store);
     let worker_overlay = overlay_tx.clone();
     let worker_ui = ui_tx.clone();
     let worker_ctx = ctx.clone();
@@ -5702,7 +5699,7 @@ async fn run_backend(
                 let rate = engine.sample_rate();
 
                 while let Some(job) = tts_rx.blocking_recv() {
-                    let (base_speed, tts_vol, duck_on, duck_lvl, want_device, muted) = {
+                    let (base_speed, tts_vol, duck_on, duck_lvl, want_device, muted, overlay_audio) = {
                         let s = worker_settings.lock().unwrap();
                         (
                             s.speed,
@@ -5711,12 +5708,49 @@ async fn run_backend(
                             s.ducking_level,
                             s.device.clone(),
                             s.muted,
+                            s.audio_overlay_only,
                         )
                     };
                     if muted {
                         continue;
                     }
                     let eff_speed = (base_speed * job.speed_mult).clamp(0.25, 4.0);
+                    if overlay_audio {
+                        worker_cancel.store(false, Ordering::Relaxed);
+                        info!("TTS (overlay /audio) start: {}", job.text);
+                        emit(UiMsg::Speaking(job.text.clone()));
+                        let _ = worker_overlay.send(OverlayEvent::new("tts", job.text.clone()));
+                        let mut pcm = Vec::new();
+                        let gain = tts_vol.clamp(0.0, 2.0);
+                        if let Err(err) = engine.synthesize_stream(
+                            &job.text,
+                            eff_speed,
+                            seed,
+                            &worker_cancel,
+                            |chunk| {
+                                for &x in chunk {
+                                    pcm.push((x * gain).clamp(-1.0, 1.0));
+                                }
+                            },
+                        ) {
+                            warn!("Synthesis failed: {err:#}");
+                            emit(UiMsg::Feed(FeedEntry {
+                                kind: FeedKind::Error,
+                                user: "TTS".to_string(),
+                                text: format!("Ses uretilemedi: {err:#}"),
+                                tag: "hata",
+                            }));
+                        } else if !pcm.is_empty() && !worker_cancel.load(Ordering::Relaxed) {
+                            let wav = encode_wav_i16(&pcm, rate);
+                            let url = push_audio_blob(&worker_audio_store, wav, "audio/wav");
+                            let _ = worker_overlay.send(OverlayEvent::new("audio", url));
+                        }
+                        worker_cancel.store(false, Ordering::Relaxed);
+                        emit(UiMsg::Idle);
+                        let _ = worker_overlay.send(OverlayEvent::new("idle", ""));
+                        seed = seed.wrapping_add(1);
+                        continue;
+                    }
                     if player.is_none() || active_device != want_device {
                         match AudioPlayer::open(want_device.as_deref()) {
                             Ok(p) => {
@@ -6712,6 +6746,7 @@ async fn run_backend(
             BackendCmd::Skip => {
                 cancel_flag.store(true, Ordering::Relaxed);
                 send_ui(UiMsg::Idle);
+                let _ = overlay_tx.send(OverlayEvent::new("stop_audio", ""));
                 let _ = overlay_tx.send(OverlayEvent::new("idle", ""));
             }
             BackendCmd::StartOverlay(port) => {
@@ -6749,6 +6784,8 @@ async fn run_backend(
                 let act_sfx_cancel = Arc::clone(&sfx_cancel);
                 let act_cancel = Arc::clone(&cancel_flag);
                 let act_overlay = overlay_tx.clone();
+                let act_audio_store = Arc::clone(&audio_store);
+                let srv_audio_store = Arc::clone(&audio_store);
                 let act_ui = ui_tx.clone();
                 let act_ctx = ctx.clone();
                 let act_state = Arc::clone(&app_state_arc);
@@ -6778,6 +6815,7 @@ async fn run_backend(
                             "skip" => {
                                 act_cancel.store(true, Ordering::Relaxed);
                                 let _ = act_ui.send(UiMsg::Idle);
+                                let _ = act_overlay.send(OverlayEvent::new("stop_audio", ""));
                                 let _ = act_overlay.send(OverlayEvent::new("idle", ""));
                             }
                             "mute" => {
@@ -6786,6 +6824,7 @@ async fn run_backend(
                                 act_state.lock().unwrap().muted = m;
                                 if m {
                                     act_cancel.store(true, Ordering::Relaxed);
+                                    let _ = act_overlay.send(OverlayEvent::new("stop_audio", ""));
                                 }
                                 let _ = act_ui.send(UiMsg::WebSettingsChanged);
                             }
@@ -6859,9 +6898,30 @@ async fn run_backend(
                                         None
                                     };
                                     if let Some(path) = target {
-                                        let dev = sb_dev.map(|i| i.to_string()).or(out_dev);
-                                        play_audio_async(path, dev, sb_vol, Arc::clone(&act_sfx_cancel));
-                                        played_sfx = true;
+                                        let overlay_audio = act_settings.lock().unwrap().audio_overlay_only;
+                                        if overlay_audio {
+                                            if let Ok(bytes) = std::fs::read(&path) {
+                                                let mime = match path
+                                                    .extension()
+                                                    .and_then(|e| e.to_str())
+                                                    .map(|s| s.to_lowercase())
+                                                    .as_deref()
+                                                {
+                                                    Some("mp3") => "audio/mpeg",
+                                                    Some("ogg") | Some("opus") => "audio/ogg",
+                                                    Some("flac") => "audio/flac",
+                                                    Some("m4a") => "audio/mp4",
+                                                    _ => "audio/wav",
+                                                };
+                                                let url = push_audio_blob(&act_audio_store, bytes, mime);
+                                                let _ = act_overlay.send(OverlayEvent::new("audio", url));
+                                                played_sfx = true;
+                                            }
+                                        } else {
+                                            let dev = sb_dev.map(|i| i.to_string()).or(out_dev);
+                                            play_audio_async(path, dev, sb_vol, Arc::clone(&act_sfx_cancel));
+                                            played_sfx = true;
+                                        }
                                     }
                                 }
                                 let spoken = if let Some(obj) = act.settings.as_object() {
@@ -6944,7 +7004,7 @@ async fn run_backend(
 
                 tokio::spawn(async move {
                     if let Err(err) =
-                        run_overlay_server(port, o_tx, act_tx, app_state_arc, rx).await
+                        run_overlay_server(port, o_tx, act_tx, app_state_arc, srv_audio_store, rx).await
                     {
                         let _ = o_ui.send(UiMsg::OverlayStatus(false, format!("Hata: {err}")));
                         o_ctx.request_repaint();
@@ -7228,29 +7288,7 @@ async fn run_backend(
                     ctx.request_repaint();
                 });
             }
-            BackendCmd::RunSttMic {
-                cfg,
-                stop,
-                max_secs,
-            } => {
-                let ui = ui_tx.clone();
-                let ctx = ctx.clone();
-                tokio::spawn(async move {
-                    let rec = tokio::task::spawn_blocking(move || record_mic_wav(stop, max_secs))
-                        .await
-                        .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
-                    let res = match rec {
-                        Ok(wav) => {
-                            let out = transcribe_file(&cfg, &wav, false).await;
-                            let _ = std::fs::remove_file(&wav);
-                            out.map_err(|e| format!("{e}"))
-                        }
-                        Err(err) => Err(format!("{err}")),
-                    };
-                    let _ = ui.send(UiMsg::SttTranscript(res));
-                    ctx.request_repaint();
-                });
-            }
+            BackendCmd::RunSttMic { .. } => {}
             BackendCmd::DeleteReward { token, reward_id } => {
                 let ui = ui_tx.clone();
                 let ctx = ctx.clone();

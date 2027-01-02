@@ -8,6 +8,54 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch};
 use tracing::{info, warn};
 
+pub type AudioStore = Arc<Mutex<VecDeque<(String, Vec<u8>, &'static str)>>>;
+
+pub fn new_audio_store() -> AudioStore {
+    Arc::new(Mutex::new(VecDeque::new()))
+}
+
+pub fn push_audio_blob(store: &AudioStore, bytes: Vec<u8>, content_type: &'static str) -> String {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let ext = match content_type {
+        "audio/mpeg" => "mp3",
+        "audio/ogg" => "ogg",
+        "audio/flac" => "flac",
+        "audio/mp4" => "m4a",
+        _ => "wav",
+    };
+    let key = format!("{id}.{ext}");
+    let mut guard = store.lock().unwrap();
+    guard.push_back((key.clone(), bytes, content_type));
+    while guard.len() > 16 {
+        guard.pop_front();
+    }
+    format!("/audio-data/{key}")
+}
+
+pub fn encode_wav_i16(samples: &[f32], sample_rate: u32) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(44 + samples.len() * 2);
+    let data_len = (samples.len() * 2) as u32;
+    let byte_rate = sample_rate * 2;
+    buf.extend_from_slice(b"RIFF");
+    buf.extend_from_slice(&(36 + data_len).to_le_bytes());
+    buf.extend_from_slice(b"WAVEfmt ");
+    buf.extend_from_slice(&16u32.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes());
+    buf.extend_from_slice(&sample_rate.to_le_bytes());
+    buf.extend_from_slice(&byte_rate.to_le_bytes());
+    buf.extend_from_slice(&2u16.to_le_bytes());
+    buf.extend_from_slice(&16u16.to_le_bytes());
+    buf.extend_from_slice(b"data");
+    buf.extend_from_slice(&data_len.to_le_bytes());
+    for &s in samples {
+        let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    buf
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct OverlayPoll {
     pub question: String,
@@ -535,6 +583,28 @@ const WIDGET_HTML: &str = r##"<!doctype html>
 <script>
   const ONLY = window.location.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
   const ALLOW = (name) => !ONLY || ONLY === name;
+  if (ONLY === "audio") {
+    const hudEl = document.getElementById("hud");
+    if (hudEl) hudEl.style.display = "none";
+  }
+  const audioQueue = [];
+  let activeAudio = null;
+  function playNextAudio() {
+    if (activeAudio || audioQueue.length === 0) return;
+    const url = audioQueue.shift();
+    const a = new Audio(url);
+    activeAudio = a;
+    a.onended = () => { activeAudio = null; playNextAudio(); };
+    a.onerror = () => { activeAudio = null; playNextAudio(); };
+    a.play().catch(() => { activeAudio = null; playNextAudio(); });
+  }
+  function stopAllAudio() {
+    audioQueue.length = 0;
+    if (activeAudio) {
+      try { activeAudio.pause(); activeAudio.src = ""; } catch {}
+      activeAudio = null;
+    }
+  }
   let STYLE = { preset: "clean", accent: "#E07A4F", text_color: "#F2EFE9", bg_color: "#171715", bg_opacity: 0.92, font: "Plus Jakarta Sans", font_size: 18, radius: 18, size_pct: 100, position: "bottom-left", animation: "on", anim_dir: "up", alert_duration_secs: 5, goal_auto_raise: false, goal_show_percent: true, show_popup: true };
   let alertTimer = null, pollHideTimer = null, pollTick = null, pollRemaining = null;
   let timerState = { label: "YAYIN SAYACI", remaining_secs: 3600, running: false };
@@ -730,6 +800,8 @@ const WIDGET_HTML: &str = r##"<!doctype html>
 
   function handleEvent(e) {
     if (e.kind === "style") applyStyle(e.style);
+    else if (e.kind === "audio") { if (ONLY === "audio") { audioQueue.push(e.text); playNextAudio(); } }
+    else if (e.kind === "stop_audio") { if (ONLY === "audio") stopAllAudio(); }
     else if (e.kind === "tts") { if (ALLOW("tts")) { document.getElementById("ttsText").textContent = e.text; document.getElementById("ttsCard").classList.add("show"); } }
     else if (e.kind === "idle") { document.getElementById("ttsCard").classList.remove("show"); }
     else if (e.kind === "clip") showAlert("KLIP ALINDI", e.text);
@@ -1125,6 +1197,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <label class="chk"><input id="chkGreet" type="checkbox" checked onchange="syncTts()" /> Yeni izleyiciye 'Hos geldin!' de</label>
             <label class="chk"><input id="chkAlerts" type="checkbox" checked onchange="pushPatch({alerts_enabled:this.checked})" /> Takip/Abone sesli bildirimleri</label>
             <label class="chk"><input id="chkDuck" type="checkbox" onchange="syncTts()" /> Auto-Ducking</label>
+            <label class="chk"><input id="chkAudioOverlay" type="checkbox" onchange="pushPatch({audio_overlay_only:this.checked})" /> Sesleri sadece OBS /audio overlay'inde cal (PC'de calma)</label>
             <label>Ducking Seviyesi <span id="duckLvlVal">35%</span></label>
             <input id="duckLvl" type="range" min="0.05" max="0.95" step="0.05" value="0.35" oninput="pushPatch({ducking_level:parseFloat(this.value)});document.getElementById('duckLvlVal').textContent=Math.round(this.value*100)+'%'" />
             <label style="margin-top:8px">Kimler Okuyabilsin (TTS)</label>
@@ -1573,6 +1646,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       if (typeof ex.vip_speed_mult === "number") { document.getElementById("vipSpd").value = ex.vip_speed_mult; document.getElementById("vipVal").textContent = ex.vip_speed_mult.toFixed(2) + "x"; }
       if (typeof ex.ducking_level === "number") { document.getElementById("duckLvl").value = ex.ducking_level; document.getElementById("duckLvlVal").textContent = Math.round(ex.ducking_level * 100) + "%"; }
       document.getElementById("chkAlerts").checked = ex.alerts_enabled !== false;
+      document.getElementById("chkAudioOverlay").checked = !!ex.audio_overlay_only;
       if (ex.donation_tts_template) document.getElementById("donTplMsg").value = ex.donation_tts_template;
       if (ex.donation_tts_no_msg_template) document.getElementById("donTplEmpty").value = ex.donation_tts_no_msg_template;
       if (ex.donation_sfx_file) document.getElementById("donSfx").value = ex.donation_sfx_file;
@@ -1665,6 +1739,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
   const WIDGETS = [
     ["Tumu (Birlesik)", "/", "1920x1080"],
     ["Canli TTS", "/tts", "500x200"],
+    ["TTS & Ses (Goruntusuz)", "/audio", "100x100"],
     ["Stream Alerts", "/alert", "800x400"],
     ["Bagis Overlay", "/donation", "520x240"],
     ["Canli Anket", "/poll", "500x300"],
@@ -1749,6 +1824,7 @@ pub async fn run_overlay_server(
     tx: broadcast::Sender<OverlayEvent>,
     action_tx: tokio::sync::mpsc::UnboundedSender<WebAction>,
     app_state: Arc<Mutex<WebAppState>>,
+    audio_store: AudioStore,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let addr = format!("127.0.0.1:{port}");
@@ -1797,6 +1873,7 @@ pub async fn run_overlay_server(
                 let tx = tx.clone();
                 let action_tx = action_tx.clone();
                 let app_state = Arc::clone(&app_state);
+                let audio_store = Arc::clone(&audio_store);
                 let mut rx = tx.subscribe();
                 let mut shut = shutdown.clone();
                 let snap = Arc::clone(&snapshot);
@@ -1834,6 +1911,24 @@ pub async fn run_overlay_server(
                                     }
                                 }
                             }
+                        }
+                    } else if let Some(key) = path.strip_prefix("/audio-data/") {
+                        let found = {
+                            let guard = audio_store.lock().unwrap();
+                            guard
+                                .iter()
+                                .find(|(k, _, _)| k == key)
+                                .map(|(_, b, ct)| (b.clone(), *ct))
+                        };
+                        if let Some((bytes, ct)) = found {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                bytes.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes()).await;
+                            let _ = stream.write_all(&bytes).await;
+                        } else {
+                            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                         }
                     } else if path == "/api/app" {
                         let json = serde_json::to_string(&*app_state.lock().unwrap()).unwrap_or_else(|_| "{}".to_string());
