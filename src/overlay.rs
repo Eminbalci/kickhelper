@@ -1853,9 +1853,9 @@ pub async fn run_overlay_server(
                         let amount = v.get("amount").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
                         let message = v.get("message").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
                         let display = if message.is_empty() {
-                            format!("{sender}, {amount} bağış gönderdi. Teşekkürler!")
+                            format!("{sender}, {amount} gönderdi. Teşekkürler!")
                         } else {
-                            format!("{sender}, {amount} bağış gönderdi: {message}")
+                            format!("{sender}, {amount} gönderdi: {message}")
                         };
                         {
                             let mut s = snap.lock().unwrap();
