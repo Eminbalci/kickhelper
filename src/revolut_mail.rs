@@ -62,7 +62,7 @@ pub fn parse_revolut_email(subject: &str, body: &str) -> Option<(String, String)
     let combined = format!("{subject}\n{body}");
     let amount_re = AMOUNT_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)((?:€|\$|£|₺)\s?\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s?(?:€|\$|£|₺|EUR|USD|GBP|TRY|TL)\b|(?:EUR|USD|GBP|TRY|TL)\s?\d+(?:[.,]\d{1,2})?)",
+            r"(?i)((?:€|\$|£|₺|zł)\s?\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s?(?:€|\$|£|₺|zł|zl|EUR|USD|GBP|TRY|TL|PLN|CHF|CAD|AUD|SEK|NOK|DKK|RON|HUF|CZK)\b|(?:EUR|USD|GBP|TRY|TL|PLN|CHF|CAD|AUD|SEK|NOK|DKK|RON|HUF|CZK)\s?\d+(?:[.,]\d{1,2})?)",
         )
         .expect("amount regex")
     });
@@ -336,6 +336,14 @@ mod tests {
             parse_revolut_email("Ayse size 100,00 TL gonderdi", "").expect("tr size");
         assert_eq!(s3, "Ayse");
         assert_eq!(a3, "100,00 TL");
+
+        let (s4, a4) = parse_revolut_email(
+            "Payment received",
+            "You've received 1 PLN from Muhammet Emin B",
+        )
+        .expect("pln push");
+        assert_eq!(s4, "Muhammet Emin B");
+        assert_eq!(a4, "1 PLN");
     }
 
     #[test]
