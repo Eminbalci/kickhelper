@@ -1516,6 +1516,8 @@ impl KickTtsApp {
         ex.insert("donation_tts_no_msg_template".into(), serde_json::json!(self.donation_tts_no_msg_template));
         ex.insert("donation_sfx_file".into(), serde_json::json!(self.donation_sfx_file));
         ex.insert("donation_sfx_delay_secs".into(), serde_json::json!(self.donation_sfx_delay_secs));
+        ex.insert("follow_alert".into(), serde_json::json!(self.follow_alert));
+        ex.insert("sub_alert".into(), serde_json::json!(self.sub_alert));
         ex.insert("tts_perms".into(), serde_json::json!(self.tts_perms));
         ex.insert("banned_words".into(), serde_json::json!(self.banned_words_csv));
         ex.insert("blacklist_users".into(), serde_json::json!(self.blacklist_users_csv));
@@ -1585,6 +1587,16 @@ impl KickTtsApp {
                     if let Some(v) = obj.get("donation_tts_no_msg_template").and_then(|x| x.as_str()) { self.donation_tts_no_msg_template = v.to_string(); }
                     if let Some(v) = obj.get("donation_sfx_file").and_then(|x| x.as_str()) { self.donation_sfx_file = v.trim().to_string(); }
                     if let Some(v) = obj.get("donation_sfx_delay_secs").and_then(|x| x.as_f64()) { self.donation_sfx_delay_secs = (v as f32).clamp(0.0, 15.0); }
+                    if let Some(v) = obj.get("follow_alert") {
+                        if let Ok(fa) = serde_json::from_value::<AlertActionConfig>(v.clone()) {
+                            self.follow_alert = fa;
+                        }
+                    }
+                    if let Some(v) = obj.get("sub_alert") {
+                        if let Ok(sa) = serde_json::from_value::<AlertActionConfig>(v.clone()) {
+                            self.sub_alert = sa;
+                        }
+                    }
                     if let Some(v) = obj.get("tts_perms") {
                         if let Ok(p) = serde_json::from_value::<RolePermissions>(v.clone()) {
                             self.tts_perms = p;

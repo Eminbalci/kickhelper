@@ -1489,6 +1489,29 @@ const STUDIO_HTML: &str = r##"<!doctype html>
         </div>
         <div class="card">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
+            <h2 style="margin:0">Takip &amp; Abone Bildirimleri (SFX + TTS)</h2>
+            <span class="pill">Aktif</span>
+          </div>
+          <p class="hint-top">Yeni takip veya abonelik geldiginde calacak ses efekti ve okunacak TTS sablonunu ayarla ({text} = olay metni).</p>
+          <label>Takip TTS Sablonu</label>
+          <input id="folTpl" type="text" value="Takip için teşekkürler! {text}" onchange="saveAlertCfg()" />
+          <label>Takip Ses Dosyasi (!soundboard)</label>
+          <input id="folSfx" type="text" placeholder="ornek: !takip" onchange="saveAlertCfg()" />
+          <label>Takip Ses -> TTS Gecikmesi <span id="folDlyVal">1.5s</span></label>
+          <input id="folDly" type="range" min="0" max="10" step="0.5" value="1.5" oninput="document.getElementById('folDlyVal').textContent=parseFloat(this.value).toFixed(1)+'s'" onchange="saveAlertCfg()" />
+          <label style="margin-top:12px">Abone TTS Sablonu</label>
+          <input id="subTpl" type="text" value="Abonelik için çok teşekkürler! {text}" onchange="saveAlertCfg()" />
+          <label>Abone Ses Dosyasi (!soundboard)</label>
+          <input id="subSfx" type="text" placeholder="ornek: !abone" onchange="saveAlertCfg()" />
+          <label>Abone Ses -> TTS Gecikmesi <span id="subDlyVal">1.5s</span></label>
+          <input id="subDly" type="range" min="0" max="10" step="0.5" value="1.5" oninput="document.getElementById('subDlyVal').textContent=parseFloat(this.value).toFixed(1)+'s'" onchange="saveAlertCfg()" />
+          <div class="row" style="margin-top:10px">
+            <button class="btn" onclick="fireTest('follow')">Test Takip</button>
+            <button class="btn" onclick="fireTest('sub')">Test Abone</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px">
             <h2 style="margin:0">Kick OAuth &amp; Bot Ayarlari</h2>
             <span class="pill" id="oauthCardBadge">Yukleniyor...</span>
           </div>
@@ -1611,6 +1634,22 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     });
     document.getElementById("revStatus").textContent = "Test bagis gonderildi.";
   }
+  function saveAlertCfg() {
+    pushPatch({
+      follow_alert: {
+        sfx_file: document.getElementById("folSfx").value.trim(),
+        tts_template: document.getElementById("folTpl").value,
+        play_mode: "once",
+        delay_secs: parseFloat(document.getElementById("folDly").value) || 0,
+      },
+      sub_alert: {
+        sfx_file: document.getElementById("subSfx").value.trim(),
+        tts_template: document.getElementById("subTpl").value,
+        play_mode: "once",
+        delay_secs: parseFloat(document.getElementById("subDly").value) || 0,
+      },
+    });
+  }
 
   let hydrated = false;
   function pollApp() {
@@ -1661,6 +1700,22 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       if (typeof ex.donation_sfx_delay_secs === "number") {
         document.getElementById("donSfxDly").value = ex.donation_sfx_delay_secs;
         document.getElementById("donSfxDlyVal").textContent = ex.donation_sfx_delay_secs.toFixed(1) + "s";
+      }
+      if (ex.follow_alert) {
+        if (ex.follow_alert.tts_template) document.getElementById("folTpl").value = ex.follow_alert.tts_template;
+        if (ex.follow_alert.sfx_file) document.getElementById("folSfx").value = ex.follow_alert.sfx_file;
+        if (typeof ex.follow_alert.delay_secs === "number") {
+          document.getElementById("folDly").value = ex.follow_alert.delay_secs;
+          document.getElementById("folDlyVal").textContent = ex.follow_alert.delay_secs.toFixed(1) + "s";
+        }
+      }
+      if (ex.sub_alert) {
+        if (ex.sub_alert.tts_template) document.getElementById("subTpl").value = ex.sub_alert.tts_template;
+        if (ex.sub_alert.sfx_file) document.getElementById("subSfx").value = ex.sub_alert.sfx_file;
+        if (typeof ex.sub_alert.delay_secs === "number") {
+          document.getElementById("subDly").value = ex.sub_alert.delay_secs;
+          document.getElementById("subDlyVal").textContent = ex.sub_alert.delay_secs.toFixed(1) + "s";
+        }
       }
       document.getElementById("chkCostream").checked = !!ex.costream_enabled;
       document.getElementById("chkCostreamPrefix").checked = ex.costream_prefix !== false;
