@@ -116,8 +116,14 @@ fn decimal_to_turkish(raw: &str) -> Option<String> {
         if frac_trimmed.is_empty() {
             return Some(u64_to_turkish(int_v));
         }
-        let frac_v = frac_s.parse::<u64>().ok()?;
-        Some(format!("{} virgül {}", u64_to_turkish(int_v), u64_to_turkish(frac_v)))
+        let leading_zeros = frac_trimmed.chars().take_while(|c| *c == '0').count();
+        let rest_frac = &frac_trimmed[leading_zeros..];
+        let mut frac_words: Vec<String> = (0..leading_zeros).map(|_| "sıfır".to_string()).collect();
+        if !rest_frac.is_empty() {
+            let frac_v = rest_frac.parse::<u64>().ok()?;
+            frac_words.push(u64_to_turkish(frac_v));
+        }
+        Some(format!("{} virgül {}", u64_to_turkish(int_v), frac_words.join(" ")))
     } else {
         let v = normalized.parse::<u64>().ok()?;
         Some(u64_to_turkish(v))
@@ -352,7 +358,8 @@ mod tests {
     #[test]
     fn expands_numbers_and_currencies_to_turkish_words() {
         assert_eq!(expand_numbers_and_currencies("1 PLN"), "bir polonya zlotisi");
-        assert_eq!(expand_numbers_and_currencies("€15.50"), "on beş virgül elli euro");
+        assert_eq!(expand_numbers_and_currencies("1,05 PLN"), "bir virgül sıfır beş polonya zlotisi");
+        assert_eq!(expand_numbers_and_currencies("€15.50"), "on beş virgül beş euro");
         assert_eq!(expand_numbers_and_currencies("100,25 TL"), "yüz virgül yirmi beş türk lirası");
         assert_eq!(expand_numbers_and_currencies("2027"), "iki bin yirmi yedi");
         assert_eq!(expand_numbers_and_currencies("PLN geldi"), "polonya zlotisi geldi");

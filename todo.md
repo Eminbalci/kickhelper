@@ -1,9 +1,7 @@
-# Kick EMA Lightning - Buyume Ozellikleri Todo
+# KickHelper Autonomous Feature Loop Todo
 
-- [x] Implement `src/features.rs`: HypeDetector, BannedWordFilter, FirstTimeGreeter, MiniGames (`!anket`, `!zar`, `!duello`, `!8ball`), StreamStats & Summary/Title generator
-- [x] Implement `src/shorts_export.rs`: 9:16 vertical TikTok/Shorts/Reels `.mp4` exporter (`ffmpeg` + audio muxing) + clip sidecar `.json`/`.txt` chat context writer
-- [x] Implement `src/overlay.rs`: Lightweight local HTTP/SSE OBS transparent browser-source overlay (`http://127.0.0.1:8790`)
-- [x] Integrate Soundboard / alert WAV player (`cpal`) and badge-aware TTS priority/speed in `src/kick.rs`, `src/audio.rs`, and `src/gui.rs`
-- [x] Add auto-buffer start when stream is live (`App\Events\StreamerIsLive` + `fetch_is_live`)
-- [x] Add **Yayin** tab in `src/gui.rs` with controls for Hype trigger, Greeter, Banned Words, Mini Games, OBS Overlay, Soundboard, Stream Stats, and Summary export
-- [ ] Verify unit tests with `cargo test`, build release, and copy to Desktop
+- [x] Batch 1: Fix Turkish TTS decimal leading-zero bug (`1,05 PLN` -> `bir virgül sıfır beş polonya zlotisi`) in `src/frontend.rs` with unit test
+- [x] Batch 2: Add `/alert-banner` & `/chat-highlight` overlay widgets, `POST /api/highlight` endpoint, Studio selector/preview/tests, and `!show` / `!show off` chat command support
+- [x] Batch 3: Add quick Counter/Goal controls (`+1 Olum`, `+1 Win`, `+1 Loss`, `Sifirla`, `Goal +1/-1`) & Chat Highlight trigger in `Yayin, Bot & Sistem` tab
+- [x] Batch 4: Expose `GET /api/clips` & `POST /api/clips/delete` + Recent Clips list in `Klip & OBS` tab (reusing existing `clip_engine.saved_clips()` & `delete_clip()`)
+- [x] Batch 5: Verify (`cargo test`, `cargo build --release`), deploy to `C:\Users\muham\Desktop\kickhelper.exe`, HTTP smoke test, commit & push

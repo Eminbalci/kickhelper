@@ -1492,6 +1492,23 @@ impl KickTtsApp {
         ex.insert("clip_frames".into(), serde_json::json!(self.clip_engine.buffered_frames()));
         ex.insert("clip_mic_peak".into(), serde_json::json!(self.clip_engine.mic_peak()));
         ex.insert("clip_status".into(), serde_json::json!(self.clip_status));
+        let clips_json: Vec<serde_json::Value> = self
+            .clip_engine
+            .saved_clips()
+            .into_iter()
+            .rev()
+            .take(10)
+            .map(|c| {
+                serde_json::json!({
+                    "path": c.path.to_string_lossy(),
+                    "size_mb": c.size_bytes as f64 / 1_048_576.0,
+                    "trigger": c.reason,
+                    "duration_secs": c.frames as f64 / (self.clip_cfg.fps.max(1) as f64),
+                    "created_at": c.created_at,
+                })
+            })
+            .collect();
+        ex.insert("clips".into(), serde_json::Value::Array(clips_json));
         ex.insert("clip_last_trigger".into(), serde_json::json!(self.clip_engine.last_trigger_reason().unwrap_or_default()));
         ex.insert("clip_output_dir".into(), serde_json::json!(self.clip_output_text));
         ex.insert("clip_hotkey_vk".into(), serde_json::json!(self.clip_cfg.hotkey_vk));
@@ -1662,6 +1679,18 @@ impl KickTtsApp {
                     }
                 }
                 self.sync_web_state();
+            }
+            "clip_delete" => {
+                if let Ok(rev_idx) = act.text.trim().parse::<usize>() {
+                    let len = self.clip_engine.saved_clips().len();
+                    if rev_idx < len {
+                        let actual_idx = len - 1 - rev_idx;
+                        self.clip_engine.delete_clip(actual_idx);
+                        self.clip_status = "Klip silindi.".to_string();
+                        self.clip_status_is_err = false;
+                        self.sync_web_state();
+                    }
+                }
             }
             "clip_calibrate" => {
                 self.calibrating = true;
@@ -3247,6 +3276,21 @@ async fn run_backend(
                                     }
                                 }
 
+                                if msg.is_privileged {
+                                    let trimmed = msg.content.trim();
+                                    let lower = trimmed.to_lowercase();
+                                    if lower == "!show off" || lower == "!show gizle" {
+                                        let _ = overlay_ref.send(OverlayEvent::highlight("", "", false));
+                                        continue;
+                                    } else if let Some(rest) = trimmed.strip_prefix("!show ").or_else(|| trimmed.strip_prefix("!SHOW ")) {
+                                        let text = rest.trim();
+                                        if !text.is_empty() {
+                                            let _ = overlay_ref.send(OverlayEvent::highlight(&msg.username, text, true));
+                                            continue;
+                                        }
+                                    }
+                                }
+
                                 if games_on {
                                     let maybe_announce = minigames.lock().unwrap().handle_command(
                                         &msg.username,
@@ -3786,7 +3830,7 @@ async fn run_backend(
                             }
                             "obs_save_replay" | "obs_start_replay" | "obs_set_scene"
                             | "update_settings" | "clip_start" | "clip_stop" | "clip_save"
-                            | "clip_calibrate" | "set_autostart" | "refresh_token"
+                            | "clip_delete" | "clip_calibrate" | "set_autostart" | "refresh_token"
                             | "costream_sync" | "save_overlay_style" => {
                                 let _ = act_ui.send(UiMsg::WebActionPatch(act));
                             }

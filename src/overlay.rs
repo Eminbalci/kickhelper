@@ -429,6 +429,21 @@ impl OverlayEvent {
             timer: Some(timer),
         }
     }
+
+    pub fn highlight(user: impl Into<String>, text: impl Into<String>, visible: bool) -> Self {
+        Self {
+            kind: "highlight",
+            text: text.into(),
+            user: Some(user.into()),
+            tag: Some(if visible { "show" } else { "hide" }.to_string()),
+            poll: None,
+            goal: None,
+            style: None,
+            counters: None,
+            latest: None,
+            timer: None,
+        }
+    }
 }
 
 /// Action sent from the Web Dashboard (`POST /api/action`) to the Rust backend.
@@ -487,6 +502,7 @@ struct OverlaySnapshot {
     counters: OverlayCounters,
     latest: OverlayLatest,
     timer: OverlayTimer,
+    highlight: Option<(String, String)>,
     recent_events: VecDeque<String>,
     #[serde(skip_serializing)]
     webhook_log: VecDeque<serde_json::Value>,
@@ -708,6 +724,14 @@ const WIDGET_HTML: &str = r##"<!doctype html>
       <div class="text" id="donMsg" style="font-size:calc(var(--fs) * 0.92);color:var(--muted);margin-top:6px;display:none"></div>
     </div>
     <div id="alertCard" class="card alert"><div class="label" id="alertLabel">BILDIRIM</div><div class="text" id="alertText"></div></div>
+    <div id="alertBannerCard" class="card" style="max-width:1100px;min-width:520px;padding:12px 22px;display:none;align-items:center;gap:14px;border-radius:999px">
+      <span class="timer-pill" id="abLabel">BILDIRIM</span>
+      <span id="abText" style="font-size:calc(var(--fs) * 0.92);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
+    </div>
+    <div id="highlightCard" class="card" style="max-width:760px;min-width:420px;padding:24px 28px;border-left:4px solid var(--accent)">
+      <div class="hdr"><div class="label" id="hlUser">IZLEYICI</div><div class="timer-pill">ONE CIKAN MESAJ</div></div>
+      <div id="hlText" style="font-family:var(--serif);font-size:calc(var(--fs) * 1.65);line-height:1.18;color:var(--text);word-break:break-word"></div>
+    </div>
     <div id="ttsCard" class="card"><div class="label">CANLI TTS</div><div class="text" id="ttsText"></div></div>
   </div>
 <script>
@@ -832,6 +856,17 @@ const WIDGET_HTML: &str = r##"<!doctype html>
   }
 
   function showAlert(label, text) {
+    if (ALLOW("alert-banner")) {
+      const b = document.getElementById("alertBannerCard");
+      if (b) {
+        document.getElementById("abLabel").textContent = label;
+        document.getElementById("abText").textContent = text;
+        b.style.display = "flex";
+        b.classList.add("show");
+        clearTimeout(b._t);
+        b._t = setTimeout(() => { b.classList.remove("show"); b.style.display = "none"; }, (STYLE.alert_duration_secs || 5) * 1000);
+      }
+    }
     if (!ALLOW("alert")) return;
     document.getElementById("alertLabel").textContent = label;
     document.getElementById("alertText").textContent = text;
@@ -841,6 +876,16 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     alertTimer = setTimeout(() => c.classList.remove("show"), (STYLE.alert_duration_secs || 5) * 1000);
     if (STYLE.show_popup) showPopup(label);
     pushEventItem(`${label}: ${text}`);
+  }
+
+  function renderHighlight(user, text, visible) {
+    if (!ALLOW("chat-highlight")) return;
+    const c = document.getElementById("highlightCard");
+    if (!c) return;
+    if (!visible || !text) { c.classList.remove("show"); return; }
+    document.getElementById("hlUser").textContent = user || "IZLEYICI";
+    document.getElementById("hlText").textContent = text;
+    c.classList.add("show");
   }
 
   function pushEventItem(txt) {
@@ -997,7 +1042,13 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     else if (e.kind === "poll_state") renderPoll(e.poll);
     else if (e.kind === "goal_state") renderGoal(e.goal);
     else if (e.kind === "poll") showAlert("ANKET", e.text);
-    else if (e.kind === "donation") showDonation(e.user || "Bir izleyici", e.tag || "", e.text || "");
+    else if (e.kind === "donation") {
+      showDonation(e.user || "Bir izleyici", e.tag || "", e.text || "");
+      if (ALLOW("alert-banner") && ONLY === "alert-banner") {
+        showAlert("BAGIS", `${e.user || "Bir izleyici"} ${e.tag || ""}${e.text ? " — " + e.text : ""}`);
+      }
+    }
+    else if (e.kind === "highlight") renderHighlight(e.user || "IZLEYICI", e.text || "", e.tag !== "hide");
     else if (e.kind === "alert") showAlert("BILDIRIM", e.text);
     else if (e.kind === "counters") renderCounters(e.counters);
     else if (e.kind === "latest") renderLatest(e.latest);
@@ -1015,6 +1066,9 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     if (ONLY === "counter") renderCounters(st.counters);
     if (ONLY === "latest") renderLatest(st.latest);
     if (ONLY === "timer") renderTimer(st.timer);
+    if (ONLY === "chat-highlight" && Array.isArray(st.highlight) && st.highlight.length === 2) {
+      renderHighlight(st.highlight[0], st.highlight[1], true);
+    }
   }).catch(() => {});
 
   function connect() {
@@ -1517,6 +1571,14 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <label>OBS Replay Klasoru</label>
             <input id="obsWatchDir" type="text" placeholder="D:\Videos" onchange="pushPatch({obs_watch_dir:this.value})" />
           </div>
+          <div class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:6px">
+              <h2 style="margin:0">Son Kaydedilen Klipler</h2>
+              <span class="pill" id="clipListCount">0 klip</span>
+            </div>
+            <p class="hint-top">Bu oturumda kaydedilen son klipleri goruntule veya sil.</p>
+            <div id="clipListBox" style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto"></div>
+          </div>
         </div>
       </div>
     </section>
@@ -1534,6 +1596,8 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <option value="chat">Chat Overlay (/chat)</option>
             <option value="donation">Bagis Overlay (/donation)</option>
             <option value="alert">Stream Alerts (/alert)</option>
+            <option value="alert-banner">Alert Banner (/alert-banner)</option>
+            <option value="chat-highlight">Chat Highlight (/chat-highlight)</option>
             <option value="poll">Anket (/poll)</option>
             <option value="goal">Hedef (/goal)</option>
             <option value="latest">Latest Follow/Sub (/latest)</option>
@@ -1590,7 +1654,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <div class="row" style="justify-content:space-between;margin-bottom:8px">
               <h2 style="margin:0">Canli Onizleme (1920x1080)</h2>
               <select id="previewRoute" style="width:210px" onchange="document.getElementById('pv').src=this.value">
-                <option value="/">Tumu (Birlesik)</option><option value="/tts">TTS</option><option value="/alert">Alerts</option><option value="/donation">Bagis Overlay</option><option value="/poll">Anket</option>
+                <option value="/">Tumu (Birlesik)</option><option value="/tts">TTS</option><option value="/alert">Alerts</option><option value="/alert-banner">Alert Banner</option><option value="/chat-highlight">Chat Highlight</option><option value="/donation">Bagis Overlay</option><option value="/poll">Anket</option>
                 <option value="/goal">Hedef</option><option value="/chat">Chat Overlay</option><option value="/latest">Latest Follow/Sub</option>
                 <option value="/feed">Event List</option><option value="/ticker">Event Ticker</option><option value="/counter">Sayaclar (W/L & Olum)</option>
                 <option value="/timer">Subathon / Sayac</option><option value="/emote-wall">Emote Wall</option>
@@ -1604,6 +1668,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
               <button class="btn" onclick="fireTest('clip')">Test Klip</button>
               <button class="btn" onclick="fireTest('donation')">Test Bagis</button>
               <button class="btn" onclick="fireTest('chat')">Test Chat</button>
+              <button class="btn" onclick="fireTest('highlight')">Test Highlight</button>
               <button class="btn" onclick="fireTest('emote')">Test Emote</button>
               <button class="btn" onclick="fireTest('death')">+Olum</button>
               <button class="btn" onclick="fireTest('win')">+Win</button>
@@ -1662,6 +1727,21 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <button class="btn" onclick="timerCmd({running:false})">Duraklat</button>
             <button class="btn" onclick="timerCmd({add_secs:300})">+5 dk</button>
             <button class="btn danger" onclick="timerCmd({remaining_secs:3600,running:false})">Sifirla</button>
+          </div>
+          <label style="margin-top:12px">Hizli Sayac Kontrolleri (/counter &amp; /goal)</label>
+          <div class="row">
+            <button class="btn" onclick="fireTest('death')">+1 Olum</button>
+            <button class="btn" onclick="fireTest('win')">+1 Win</button>
+            <button class="btn" onclick="fireTest('loss')">+1 Loss</button>
+            <button class="btn danger" onclick="fireTest('counter_reset')">Sayac Sifirla</button>
+            <button class="btn" onclick="stepGoal(1)">Goal +1</button>
+            <button class="btn" onclick="stepGoal(-1)">Goal -1</button>
+          </div>
+          <label style="margin-top:12px">Ekrana Mesaj Yansit (/chat-highlight veya !show)</label>
+          <div class="row">
+            <input id="hlInput" type="text" placeholder="One cikarilacak mesaj..." style="flex:1" />
+            <button class="btn primary" onclick="sendHighlight(true)">Yansit</button>
+            <button class="btn" onclick="sendHighlight(false)">Gizle</button>
           </div>
           <h2 style="margin-top:16px">Buyume &amp; Soundboard</h2>
           <p class="hint">Hype algilama, !zar/!anket mini oyunlari ve chat uzerinden !ses calmak icin soundboard klasoru ayarlari.</p>
@@ -1966,6 +2046,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       document.getElementById("clipPeakTxt").textContent = pk + "%";
       document.getElementById("clipPeakBar").style.width = pk + "%";
       if (ex.clip_status) document.getElementById("clipStatus").textContent = ex.clip_status;
+      if (Array.isArray(ex.clips)) renderClips(ex.clips);
 
       if (hydrated || !a.extra || Object.keys(ex).length === 0) return;
       hydrated = true;
@@ -2092,6 +2173,8 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     ["Canli TTS", "/tts", "500x200"],
     ["TTS & Ses (Goruntusuz)", "/audio", "100x100"],
     ["Stream Alerts", "/alert", "800x400"],
+    ["Alert Banner", "/alert-banner", "1200x90"],
+    ["Chat Highlight", "/chat-highlight", "800x300"],
     ["Bagis Overlay", "/donation", "520x240"],
     ["Canli Anket", "/poll", "500x300"],
     ["Hedef Cubugu", "/goal", "600x140"],
@@ -2214,6 +2297,40 @@ const STUDIO_HTML: &str = r##"<!doctype html>
   function timerCmd(payload) {
     fetch("/api/timer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   }
+  function stepGoal(delta) {
+    const el = document.getElementById("goalCur");
+    const next = Math.max(0, (parseInt(el.value, 10) || 0) + delta);
+    el.value = String(next);
+    pushGoal(true);
+  }
+  function sendHighlight(visible) {
+    const txt = (document.getElementById("hlInput").value || "").trim();
+    fetch("/api/highlight", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user: "YAYINCI", text: visible ? txt : "", visible: visible && !!txt }),
+    });
+  }
+  function renderClips(clips) {
+    const box = document.getElementById("clipListBox");
+    const cnt = document.getElementById("clipListCount");
+    if (!box) return;
+    if (cnt) cnt.textContent = `${clips.length} klip`;
+    if (!clips.length) {
+      box.innerHTML = `<div class="hint-top">Henuz kaydedilmis klip yok.</div>`;
+      return;
+    }
+    box.innerHTML = clips.map((c, i) => {
+      const name = String(c.path || "").split(/[\\/]/).pop() || "klip.mp4";
+      return `<div class="fmsg" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div style="min-width:0;flex:1">
+          <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${name}</div>
+          <div style="font-size:10.5px;color:var(--text-muted);font-family:var(--font-mono)">${(c.size_mb || 0).toFixed(2)} MB • ${(c.duration_secs || 0).toFixed(0)}s • ${c.trigger || "Klip"}</div>
+        </div>
+        <button class="btn danger" style="padding:3px 9px;font-size:10.5px" onclick="apiAction({action:'clip_delete',text:'${i}'})">Sil</button>
+      </div>`;
+    }).join("");
+  }
 </script>
 </body>
 </html>
@@ -2255,6 +2372,13 @@ pub async fn run_overlay_server(
                         if let Some(c) = e.counters { st.counters = c; }
                         if let Some(l) = e.latest { st.latest = l; }
                         if let Some(t) = e.timer { st.timer = t; }
+                        if e.kind == "highlight" {
+                            if e.tag.as_deref() == Some("hide") || e.text.trim().is_empty() {
+                                st.highlight = None;
+                            } else {
+                                st.highlight = Some((e.user.clone().unwrap_or_else(|| "IZLEYICI".to_string()), e.text.clone()));
+                            }
+                        }
                     }
                 }
             }
@@ -2471,6 +2595,33 @@ pub async fn run_overlay_server(
                         };
                         let _ = tx.send(OverlayEvent::timer_state(timer_copy));
                         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+                    } else if method == "POST" && path == "/api/highlight" {
+                        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+                        let user = v.get("user").and_then(serde_json::Value::as_str).unwrap_or("IZLEYICI").to_string();
+                        let text = v.get("text").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
+                        let visible = v.get("visible").and_then(serde_json::Value::as_bool).unwrap_or(!text.is_empty());
+                        {
+                            let mut s = snap.lock().unwrap();
+                            if visible && !text.is_empty() {
+                                s.highlight = Some((user.clone(), text.clone()));
+                            } else {
+                                s.highlight = None;
+                            }
+                        }
+                        let _ = tx.send(OverlayEvent::highlight(user, text, visible));
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+                    } else if path == "/api/clips" {
+                        let clips = {
+                            let a = app_state.lock().unwrap();
+                            a.extra.get("clips").cloned().unwrap_or_else(|| serde_json::json!([]))
+                        };
+                        let body = serde_json::to_vec(&clips).unwrap_or_else(|_| b"[]".to_vec());
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(&body).await;
                     } else if method == "POST" && matches!(path, "/api/donation" | "/api/webhook" | "/api/tts") {
                         let mut v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
                         if path == "/api/donation" {
@@ -2589,6 +2740,18 @@ pub async fn run_overlay_server(
                                 s.counters.losses += 1;
                                 let _ = tx.send(OverlayEvent::counters_state(s.counters.clone()));
                             }
+                            "counter_reset" => {
+                                let mut s = snap.lock().unwrap();
+                                s.counters.deaths = 0;
+                                s.counters.wins = 0;
+                                s.counters.losses = 0;
+                                let _ = tx.send(OverlayEvent::counters_state(s.counters.clone()));
+                            }
+                            "highlight" => {
+                                let mut s = snap.lock().unwrap();
+                                s.highlight = Some(("TestIzleyici".to_string(), "Harika bir an, one cikarildi!".to_string()));
+                                let _ = tx.send(OverlayEvent::highlight("TestIzleyici", "Harika bir an, one cikarildi!", true));
+                            }
                             "timer_start" => {
                                 let mut s = snap.lock().unwrap();
                                 s.timer.running = true;
@@ -2663,5 +2826,19 @@ mod tests {
         assert_eq!(s.accent, "#E07A4F");
         assert_eq!(s.position, "bottom-left");
         assert!((0.0..=1.0).contains(&s.bg_opacity));
+    }
+
+    #[test]
+    fn highlight_event_serializes_show_and_hide() {
+        let show = super::OverlayEvent::highlight("Ali", "Selam!", true);
+        let j = serde_json::to_value(&show).expect("serialize");
+        assert_eq!(j["kind"], "highlight");
+        assert_eq!(j["user"], "Ali");
+        assert_eq!(j["text"], "Selam!");
+        assert_eq!(j["tag"], "show");
+
+        let hide = super::OverlayEvent::highlight("", "", false);
+        let j2 = serde_json::to_value(&hide).expect("serialize");
+        assert_eq!(j2["tag"], "hide");
     }
 }
