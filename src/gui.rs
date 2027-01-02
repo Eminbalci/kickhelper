@@ -141,30 +141,14 @@ impl Default for RolePermissions {
 
 impl RolePermissions {
     fn allows(&self, msg: &crate::kick::ChatMessage) -> bool {
-        if msg.is_broadcaster && self.broadcaster {
+        if self.everyone {
             return true;
         }
-        if msg.is_moderator && self.moderator {
-            return true;
-        }
-        if msg.is_vip && self.vip {
-            return true;
-        }
-        if msg.is_subscriber && self.subscriber {
-            return true;
-        }
-        if msg.is_follower && self.follower {
-            return true;
-        }
-        if !msg.is_broadcaster
-            && !msg.is_moderator
-            && !msg.is_vip
-            && !msg.is_subscriber
-            && !msg.is_follower
-        {
-            return self.everyone;
-        }
-        false
+        (msg.is_broadcaster && self.broadcaster)
+            || (msg.is_moderator && self.moderator)
+            || (msg.is_vip && self.vip)
+            || (msg.is_subscriber && self.subscriber)
+            || (msg.is_follower && self.follower)
     }
 }
 
@@ -189,6 +173,7 @@ struct LiveSettings {
     delay_seconds: f64,
     device: Option<String>,
     read_username: bool,
+    tts_msg_template: String,
     muted: bool,
     audio_overlay_only: bool,
     vip_speed_mult: f32,
@@ -331,6 +316,7 @@ struct SavedSession {
     delay_seconds: f32,
     audio_device: Option<usize>,
     read_username: bool,
+    tts_msg_template: String,
     muted: bool,
     vip_speed_mult: f32,
     tts_perms: RolePermissions,
@@ -427,6 +413,7 @@ impl Default for SavedSession {
             delay_seconds: 3.0,
             audio_device: None,
             read_username: true,
+            tts_msg_template: "{user}: {message}".to_string(),
             muted: false,
             vip_speed_mult: 1.15,
             tts_perms: RolePermissions::default(),
@@ -831,6 +818,7 @@ struct KickTtsApp {
     tts_volume: f32,
     delay_seconds: f32,
     read_username: bool,
+    tts_msg_template: String,
     muted: bool,
     tts_perms: RolePermissions,
     ducking_enabled: bool,
@@ -1018,6 +1006,7 @@ impl KickTtsApp {
             delay_seconds: init_delay as f64,
             device: selected_device_idx.map(|i| i.to_string()),
             read_username: saved.read_username,
+            tts_msg_template: saved.tts_msg_template.clone(),
             muted: saved.muted,
             audio_overlay_only: saved.audio_overlay_only,
             vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
@@ -1161,6 +1150,7 @@ impl KickTtsApp {
             tts_volume: saved.tts_volume.clamp(0.0, 2.0),
             delay_seconds: init_delay,
             read_username: saved.read_username,
+            tts_msg_template: saved.tts_msg_template,
             muted: saved.muted,
             tts_perms: saved.tts_perms,
             ducking_enabled: saved.ducking_enabled,
@@ -1312,6 +1302,7 @@ impl KickTtsApp {
             delay_seconds: self.delay_seconds,
             audio_device: self.selected_device_idx,
             read_username: self.read_username,
+            tts_msg_template: self.tts_msg_template.clone(),
             muted: self.muted,
             vip_speed_mult: self.vip_speed_mult,
             tts_perms: self.tts_perms,
@@ -1404,6 +1395,7 @@ impl KickTtsApp {
             .audio_device
             .filter(|idx| self.devices.iter().any(|(i, _)| i == idx));
         self.read_username = s.read_username;
+        self.tts_msg_template = s.tts_msg_template;
         self.muted = s.muted;
         self.vip_speed_mult = s.vip_speed_mult.clamp(0.5, 2.0);
         self.tts_perms = s.tts_perms;
@@ -1515,6 +1507,7 @@ impl KickTtsApp {
         ex.insert("vip_speed_mult".into(), serde_json::json!(self.vip_speed_mult));
         ex.insert("ducking_level".into(), serde_json::json!(self.ducking_level));
         ex.insert("alerts_enabled".into(), serde_json::json!(self.alerts_enabled));
+        ex.insert("tts_msg_template".into(), serde_json::json!(self.tts_msg_template));
         ex.insert("audio_overlay_only".into(), serde_json::json!(self.audio_overlay_only));
         ex.insert("costream_enabled".into(), serde_json::json!(self.costream_enabled));
         ex.insert("costream_channels".into(), serde_json::json!(self.costream_channels));
@@ -1583,6 +1576,7 @@ impl KickTtsApp {
                     if let Some(v) = obj.get("vip_speed_mult").and_then(|x| x.as_f64()) { self.vip_speed_mult = (v as f32).clamp(0.5, 2.0); }
                     if let Some(v) = obj.get("ducking_level").and_then(|x| x.as_f64()) { self.ducking_level = (v as f32).clamp(0.05, 0.95); }
                     if let Some(v) = obj.get("alerts_enabled").and_then(|x| x.as_bool()) { self.alerts_enabled = v; }
+                    if let Some(v) = obj.get("tts_msg_template").and_then(|x| x.as_str()) { self.tts_msg_template = v.to_string(); }
                     if let Some(v) = obj.get("audio_overlay_only").and_then(|x| x.as_bool()) { self.audio_overlay_only = v; }
                     if let Some(v) = obj.get("costream_enabled").and_then(|x| x.as_bool()) { self.costream_enabled = v; }
                     if let Some(v) = obj.get("costream_channels").and_then(|x| x.as_str()) { self.costream_channels = v.to_string(); }
@@ -1766,6 +1760,7 @@ impl KickTtsApp {
         s.delay_seconds = self.delay_seconds as f64;
         s.device = self.selected_device_idx.map(|i| i.to_string());
         s.read_username = self.read_username;
+        s.tts_msg_template = self.tts_msg_template.clone();
         s.muted = self.muted;
         s.audio_overlay_only = self.audio_overlay_only;
         s.vip_speed_mult = self.vip_speed_mult;
@@ -6477,9 +6472,22 @@ async fn run_backend(
                                     1.0
                                 };
 
-                                if let Some(spoken) =
+                                if let Some(raw_spoken) =
                                     msg_filter.process(&msg.username, &msg.content)
                                 {
+                                    let custom_tpl = settings_ref.lock().unwrap().tts_msg_template.trim().to_string();
+                                    let spoken = if current_read_user && !custom_tpl.is_empty() {
+                                        let clean_body = msg
+                                            .content
+                                            .trim()
+                                            .to_string();
+                                        let _ = raw_spoken;
+                                        custom_tpl
+                                            .replace("{user}", &msg.username)
+                                            .replace("{message}", &clean_body)
+                                    } else {
+                                        raw_spoken
+                                    };
                                     if delay <= 0.0 {
                                         if let Some(greet) = pending_greet {
                                             let _ = tts_ref.try_send(TtsJob {
@@ -6668,7 +6676,7 @@ async fn run_backend(
                     let msg_t = tokio::spawn(async move {
                         while let Some(ev) = ev_rx.recv().await {
                             if let KickEvent::Chat(msg) = ev {
-                                let (muted, perms, read_u, vip_mult, banned_csv, black_csv) = {
+                                let (muted, perms, read_u, vip_mult, banned_csv, black_csv, msg_tpl) = {
                                     let s = c_settings.lock().unwrap();
                                     (
                                         s.muted,
@@ -6677,6 +6685,7 @@ async fn run_backend(
                                         s.vip_speed_mult,
                                         s.banned_words_csv.clone(),
                                         s.blacklist_users_csv.clone(),
+                                        s.tts_msg_template.trim().to_string(),
                                     )
                                 };
                                 let user_l = msg.username.to_lowercase();
@@ -6703,11 +6712,22 @@ async fn run_backend(
                                 if muted || !perms.allows(&msg) || msg.content.trim().starts_with('!') {
                                     continue;
                                 }
-                                let spoken = match (prefix, read_u) {
-                                    (true, true) => format!("{c_label} kanalindan {}: {}", msg.username, msg.content.trim()),
-                                    (true, false) => format!("{c_label}: {}", msg.content.trim()),
-                                    (false, true) => format!("{}: {}", msg.username, msg.content.trim()),
-                                    (false, false) => msg.content.trim().to_string(),
+                                let spoken = if read_u && !msg_tpl.is_empty() {
+                                    let body = msg_tpl
+                                        .replace("{user}", &msg.username)
+                                        .replace("{message}", msg.content.trim());
+                                    if prefix {
+                                        format!("{c_label} kanalindan {body}")
+                                    } else {
+                                        body
+                                    }
+                                } else {
+                                    match (prefix, read_u) {
+                                        (true, true) => format!("{c_label} kanalindan {}: {}", msg.username, msg.content.trim()),
+                                        (true, false) => format!("{c_label}: {}", msg.content.trim()),
+                                        (false, true) => format!("{}: {}", msg.username, msg.content.trim()),
+                                        (false, false) => msg.content.trim().to_string(),
+                                    }
                                 };
                                 let mult = if msg.is_vip || msg.is_moderator || msg.is_broadcaster {
                                     vip_mult

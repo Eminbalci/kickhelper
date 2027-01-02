@@ -1066,6 +1066,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
   .chk input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
   .chks { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0; }
   .chks label { margin: 0; gap: 5px; align-items: center; font-size: 12px; cursor: pointer; }
+  .chks input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
   .feed { display: flex; flex-direction: column; gap: 8px; max-height: 540px; overflow-y: auto; }
   .fmsg {
     background: var(--bg-subtle);
@@ -1194,6 +1195,9 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <label>Silinme Kontrol Gecikmesi <span id="dlyVal">3.0s</span></label>
             <input id="ttsDly" type="range" min="0" max="15" step="0.5" value="3" oninput="syncTts()" />
             <label class="chk"><input id="chkUser" type="checkbox" checked onchange="syncTts()" /> Gonderen kullanici adini oku</label>
+            <label>Mesaj Okuma Sablonu</label>
+            <input id="ttsMsgTpl" type="text" value="{user}: {message}" placeholder="{user}: {message}" onchange="pushPatch({tts_msg_template:this.value})" />
+            <div class="hint-top" style="margin-bottom:4px">Degiskenler: {user} (kullanici adi), {message} (mesaj). Ornek: {user} dedi ki, {message}</div>
             <label class="chk"><input id="chkGreet" type="checkbox" checked onchange="syncTts()" /> Yeni izleyiciye 'Hos geldin!' de</label>
             <label class="chk"><input id="chkAlerts" type="checkbox" checked onchange="pushPatch({alerts_enabled:this.checked})" /> Takip/Abone sesli bildirimleri</label>
             <label class="chk"><input id="chkDuck" type="checkbox" onchange="syncTts()" /> Auto-Ducking</label>
@@ -1201,6 +1205,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <label>Ducking Seviyesi <span id="duckLvlVal">35%</span></label>
             <input id="duckLvl" type="range" min="0.05" max="0.95" step="0.05" value="0.35" oninput="pushPatch({ducking_level:parseFloat(this.value)});document.getElementById('duckLvlVal').textContent=Math.round(this.value*100)+'%'" />
             <label style="margin-top:8px">Kimler Okuyabilsin (TTS)</label>
+            <div class="hint-top" style="margin-bottom:4px">Herkes seciliyse tum mesajlar okunur; kapaliysa sadece isaretli roller okunur.</div>
             <div class="chks">
               <label><input id="pBroad" type="checkbox" checked onchange="syncPerms()" /> Yayinci</label>
               <label><input id="pMod" type="checkbox" checked onchange="syncPerms()" /> Mod</label>
@@ -1646,6 +1651,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       if (typeof ex.vip_speed_mult === "number") { document.getElementById("vipSpd").value = ex.vip_speed_mult; document.getElementById("vipVal").textContent = ex.vip_speed_mult.toFixed(2) + "x"; }
       if (typeof ex.ducking_level === "number") { document.getElementById("duckLvl").value = ex.ducking_level; document.getElementById("duckLvlVal").textContent = Math.round(ex.ducking_level * 100) + "%"; }
       document.getElementById("chkAlerts").checked = ex.alerts_enabled !== false;
+      if (ex.tts_msg_template) document.getElementById("ttsMsgTpl").value = ex.tts_msg_template;
       document.getElementById("chkAudioOverlay").checked = !!ex.audio_overlay_only;
       if (ex.donation_tts_template) document.getElementById("donTplMsg").value = ex.donation_tts_template;
       if (ex.donation_tts_no_msg_template) document.getElementById("donTplEmpty").value = ex.donation_tts_no_msg_template;
