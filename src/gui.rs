@@ -36,9 +36,6 @@ use crate::overlay::{
     OverlayCounters, OverlayEvent, OverlayGoal, OverlayLatest, OverlayPoll, OverlayStyle,
     WebAction, WebAppState, run_overlay_server,
 };
-use crate::revolut_mail::{
-    RevolutMailConfig, extract_new_donations, fetch_unseen_revolut_emails, format_donation_tts,
-};
 use crate::shorts_export::{
     ShortLayout, export_vertical_short, export_vertical_short_with_options, write_clip_sidecar,
 };
@@ -112,7 +109,6 @@ enum UiMsg {
     SrtStatus(String, bool),
     TriggerPtt,
     ChatMessageId { key: String, id: String },
-    RevolutStatus(String, bool),
     WebSettingsChanged,
     WebStateHandle(Arc<Mutex<WebAppState>>),
     WebActionPatch(WebAction),
@@ -301,7 +297,6 @@ enum BackendCmd {
         channels_csv: String,
         prefix: bool,
     },
-    SyncRevolutMail(RevolutMailConfig),
 }
 
 fn parse_costream_channels(csv: &str) -> Vec<String> {
@@ -339,7 +334,6 @@ struct SavedSession {
     costream_enabled: bool,
     costream_channels: String,
     costream_prefix: bool,
-    revolut_mail: RevolutMailConfig,
     // Clip settings
     clip_output_dir: String,
     clip_delay_secs: f32,
@@ -431,7 +425,6 @@ impl Default for SavedSession {
             costream_enabled: false,
             costream_channels: String::new(),
             costream_prefix: true,
-            revolut_mail: RevolutMailConfig::default(),
             clip_output_dir: String::new(),
             clip_delay_secs: 10.0,
             clip_hotkey_vk: def_clip.hotkey_vk,
@@ -830,8 +823,6 @@ struct KickTtsApp {
     costream_enabled: bool,
     costream_channels: String,
     costream_prefix: bool,
-    revolut_mail: RevolutMailConfig,
-    revolut_status: String,
 
     test_text: String,
     now_speaking: Option<String>,
@@ -1087,9 +1078,6 @@ impl KickTtsApp {
                 prefix: saved.costream_prefix,
             });
         }
-        if saved.revolut_mail.enabled && !saved.revolut_mail.email.trim().is_empty() {
-            let _ = cmd_tx.send(BackendCmd::SyncRevolutMail(saved.revolut_mail.clone()));
-        }
         let _ = cmd_tx.send(BackendCmd::StartOverlay(saved.overlay_port));
         let launch_port = saved.overlay_port;
         std::thread::spawn(move || {
@@ -1155,8 +1143,6 @@ impl KickTtsApp {
             costream_enabled: saved.costream_enabled,
             costream_channels: saved.costream_channels,
             costream_prefix: saved.costream_prefix,
-            revolut_mail: saved.revolut_mail,
-            revolut_status: String::new(),
             test_text: "Merhaba yayin! EMA Lightning Rust masaustu arayuzunden calisiyor."
                 .to_string(),
             now_speaking: None,
@@ -1304,7 +1290,6 @@ impl KickTtsApp {
             costream_enabled: self.costream_enabled,
             costream_channels: self.costream_channels.trim().to_string(),
             costream_prefix: self.costream_prefix,
-            revolut_mail: self.revolut_mail.clone(),
             clip_output_dir: self.clip_output_text.trim().to_string(),
             clip_delay_secs: self.clip_delay_secs,
             clip_hotkey_vk: self.clip_cfg.hotkey_vk,
@@ -1493,16 +1478,6 @@ impl KickTtsApp {
         ex.insert("costream_enabled".into(), serde_json::json!(self.costream_enabled));
         ex.insert("costream_channels".into(), serde_json::json!(self.costream_channels));
         ex.insert("costream_prefix".into(), serde_json::json!(self.costream_prefix));
-        ex.insert("revolut_enabled".into(), serde_json::json!(self.revolut_mail.enabled));
-        ex.insert("revolut_imap_host".into(), serde_json::json!(self.revolut_mail.imap_host));
-        ex.insert("revolut_imap_port".into(), serde_json::json!(self.revolut_mail.imap_port));
-        ex.insert("revolut_email".into(), serde_json::json!(self.revolut_mail.email));
-        ex.insert("revolut_has_password".into(), serde_json::json!(!self.revolut_mail.password.trim().is_empty()));
-        ex.insert("revolut_sender_filter".into(), serde_json::json!(self.revolut_mail.sender_filter));
-        ex.insert("revolut_poll_secs".into(), serde_json::json!(self.revolut_mail.poll_secs));
-        ex.insert("revolut_announce_tts".into(), serde_json::json!(self.revolut_mail.announce_tts));
-        ex.insert("revolut_tts_template".into(), serde_json::json!(self.revolut_mail.tts_template));
-        ex.insert("revolut_status".into(), serde_json::json!(self.revolut_status));
         ex.insert("tts_perms".into(), serde_json::json!(self.tts_perms));
         ex.insert("banned_words".into(), serde_json::json!(self.banned_words_csv));
         ex.insert("blacklist_users".into(), serde_json::json!(self.blacklist_users_csv));
@@ -1713,26 +1688,6 @@ impl KickTtsApp {
                     channels_csv: self.costream_channels.clone(),
                     prefix: self.costream_prefix,
                 });
-            }
-            "revolut_sync" => {
-                if let Some(obj) = act.settings.as_object() {
-                    if let Some(v) = obj.get("enabled").and_then(|x| x.as_bool()) { self.revolut_mail.enabled = v; }
-                    if let Some(v) = obj.get("imap_host").and_then(|x| x.as_str()) { self.revolut_mail.imap_host = v.trim().to_string(); }
-                    if let Some(v) = obj.get("imap_port").and_then(|x| x.as_u64()) { self.revolut_mail.imap_port = (v as u16).max(1); }
-                    if let Some(v) = obj.get("email").and_then(|x| x.as_str()) { self.revolut_mail.email = v.trim().to_string(); }
-                    if let Some(v) = obj.get("password").and_then(|x| x.as_str()) {
-                        if !v.trim().is_empty() {
-                            self.revolut_mail.password = v.trim().to_string();
-                        }
-                    }
-                    if let Some(v) = obj.get("sender_filter").and_then(|x| x.as_str()) { self.revolut_mail.sender_filter = v.trim().to_string(); }
-                    if let Some(v) = obj.get("poll_secs").and_then(|x| x.as_u64()) { self.revolut_mail.poll_secs = (v as u32).clamp(10, 300); }
-                    if let Some(v) = obj.get("announce_tts").and_then(|x| x.as_bool()) { self.revolut_mail.announce_tts = v; }
-                    if let Some(v) = obj.get("tts_template").and_then(|x| x.as_str()) { self.revolut_mail.tts_template = v.to_string(); }
-                }
-                self.persist_session();
-                self.sync_web_state();
-                let _ = self.cmd_tx.send(BackendCmd::SyncRevolutMail(self.revolut_mail.clone()));
             }
             "refresh_token" => {
                 if !self.chat_bot_client_id.is_empty()
@@ -2335,10 +2290,6 @@ impl KickTtsApp {
                         self.chat_msg_ids.clear();
                     }
                     self.chat_msg_ids.insert(key, id);
-                }
-                UiMsg::RevolutStatus(status, _is_err) => {
-                    self.revolut_status = status;
-                    self.sync_web_state();
                 }
                 UiMsg::WebSettingsChanged => {
                     let (speed, vol, delay, read_u, greet, duck, muted) = {
@@ -5795,7 +5746,6 @@ async fn run_backend(
     let mut ws_task: Option<JoinHandle<()>> = None;
     let mut chat_task: Option<JoinHandle<()>> = None;
     let mut costream_tasks: Vec<(watch::Sender<bool>, JoinHandle<()>, JoinHandle<()>)> = Vec::new();
-    let mut revolut_task: Option<(watch::Sender<bool>, JoinHandle<()>)> = None;
     let mut overlay_shutdown: Option<watch::Sender<bool>> = None;
 
     let stop_connection = |ws_shutdown: &mut Option<watch::Sender<bool>>,
@@ -6702,83 +6652,6 @@ async fn run_backend(
                     }));
                 }
             }
-            BackendCmd::SyncRevolutMail(mail_cfg) => {
-                if let Some((tx, task)) = revolut_task.take() {
-                    let _ = tx.send(true);
-                    task.abort();
-                }
-                if !mail_cfg.enabled {
-                    send_ui(UiMsg::RevolutStatus("Kapali".to_string(), false));
-                    continue;
-                }
-                if mail_cfg.email.trim().is_empty() || mail_cfg.password.trim().is_empty() {
-                    send_ui(UiMsg::RevolutStatus("E-posta ve uygulama sifresi gerekli.".to_string(), true));
-                    continue;
-                }
-                let (sh_tx, mut sh_rx) = watch::channel(false);
-                let r_tts = tts_tx.clone();
-                let r_overlay = overlay_tx.clone();
-                let r_ui = ui_tx.clone();
-                let r_ctx = ctx.clone();
-                let task = tokio::spawn(async move {
-                    let mut seen_uids = HashSet::new();
-                    let mut first_poll = true;
-                    let interval = Duration::from_secs(u64::from(mail_cfg.poll_secs.clamp(10, 300)));
-                    let _ = r_ui.send(UiMsg::RevolutStatus(
-                        format!("Dinleniyor ({}s): {}", mail_cfg.poll_secs.clamp(10, 300), mail_cfg.email),
-                        false,
-                    ));
-                    r_ctx.request_repaint();
-                    loop {
-                        match fetch_unseen_revolut_emails(&mail_cfg).await {
-                            Ok(raw) => {
-                                let fresh = extract_new_donations(raw, &mut seen_uids, first_poll);
-                                if first_poll {
-                                    first_poll = false;
-                                    let _ = r_ui.send(UiMsg::RevolutStatus(
-                                        format!("Aktif — yeni Revolut mailleri bekleniyor ({} eski atlandi)", seen_uids.len()),
-                                        false,
-                                    ));
-                                }
-                                for don in fresh {
-                                    let alert_text = format!("{} {} bagis gonderdi!", don.sender, don.amount);
-                                    let _ = r_overlay.send(OverlayEvent::new("alert", alert_text.clone()));
-                                    let _ = r_ui.send(UiMsg::Feed(FeedEntry {
-                                        kind: FeedKind::System,
-                                        user: "Revolut".to_string(),
-                                        text: alert_text.clone(),
-                                        tag: "bagis",
-                                    }));
-                                    let _ = r_ui.send(UiMsg::RevolutStatus(
-                                        format!("Son bagis: {} ({})", don.sender, don.amount),
-                                        false,
-                                    ));
-                                    if mail_cfg.announce_tts {
-                                        let spoken = format_donation_tts(
-                                            &mail_cfg.tts_template,
-                                            &don.sender,
-                                            &don.amount,
-                                        );
-                                        let _ = r_tts.try_send(TtsJob {
-                                            text: spoken,
-                                            speed_mult: 1.0,
-                                        });
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                let _ = r_ui.send(UiMsg::RevolutStatus(format!("Hata: {err}"), true));
-                            }
-                        }
-                        r_ctx.request_repaint();
-                        tokio::select! {
-                            _ = sh_rx.changed() => { if *sh_rx.borrow() { break; } }
-                            _ = tokio::time::sleep(interval) => {}
-                        }
-                    }
-                });
-                revolut_task = Some((sh_tx, task));
-            }
             BackendCmd::Disconnect => {
                 stop_connection(&mut ws_shutdown, &mut ws_task, &mut chat_task);
                 send_ui(UiMsg::KickDisconnected);
@@ -6905,7 +6778,7 @@ async fn run_backend(
                             "obs_save_replay" | "obs_start_replay" | "obs_set_scene"
                             | "update_settings" | "clip_start" | "clip_stop" | "clip_save"
                             | "clip_calibrate" | "set_autostart" | "refresh_token"
-                            | "costream_sync" | "revolut_sync" => {
+                            | "costream_sync" => {
                                 let _ = act_ui.send(UiMsg::WebActionPatch(act));
                             }
                             "donation_tts" => {
