@@ -586,6 +586,29 @@ const WIDGET_HTML: &str = r##"<!doctype html>
   if (ONLY === "audio") {
     const hudEl = document.getElementById("hud");
     if (hudEl) hudEl.style.display = "none";
+    // Keep the OBS Browser Source audio stream permanently warm/open with an inaudible gain node.
+    const startKeepalive = () => {
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx || window._khKeepaliveCtx) return;
+        const ctx = new Ctx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        gain.gain.value = 0.00001;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        if (ctx.state === "suspended") ctx.resume().catch(() => {});
+        window._khKeepaliveCtx = ctx;
+      } catch {}
+    };
+    startKeepalive();
+    window.addEventListener("pointerdown", () => {
+      startKeepalive();
+      if (window._khKeepaliveCtx && window._khKeepaliveCtx.state === "suspended") {
+        window._khKeepaliveCtx.resume().catch(() => {});
+      }
+    });
   }
   const audioQueue = [];
   let activeAudio = null;
