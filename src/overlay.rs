@@ -747,64 +747,308 @@ const WIDGET_HTML: &str = r##"<!doctype html>
 "##;
 
 const STUDIO_HTML: &str = r##"<!doctype html>
-<html lang="tr">
+<html lang="tr" data-theme="dark">
 <head>
 <meta charset="utf-8" />
-<title>KickHelper Web Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>KickHelper — Studio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <style>
+  :root {
+    --bg-canvas: #F8F7F4;
+    --bg-surface: #FFFFFF;
+    --bg-subtle: #EFECE6;
+    --bg-hover: #E7E3DB;
+    --accent: #C2572B;
+    --accent-hover: #A34520;
+    --accent-soft: rgba(194, 87, 43, 0.11);
+    --accent-ink: #FFFFFF;
+    --success: #1F6F4A;
+    --danger: #B42318;
+    --danger-soft: rgba(180, 35, 24, 0.10);
+    --text-primary: #141413;
+    --text-secondary: #57534E;
+    --text-muted: #78716C;
+    --border-hairline: rgba(20, 20, 19, 0.10);
+    --border-strong: rgba(20, 20, 19, 0.22);
+    --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.04);
+    --shadow-md: 0 8px 24px -8px rgba(20, 20, 19, 0.08);
+    --font-serif: "Instrument Serif", Georgia, "Times New Roman", serif;
+    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --radius-sm: 10px;
+    --radius-lg: 18px;
+    --radius-pill: 999px;
+  }
+  [data-theme="dark"] {
+    --bg-canvas: #0E0E0D;
+    --bg-surface: #171715;
+    --bg-subtle: #20201D;
+    --bg-hover: #292925;
+    --accent: #E07A4F;
+    --accent-hover: #EE8C62;
+    --accent-soft: rgba(224, 122, 79, 0.15);
+    --accent-ink: #141413;
+    --success: #45B07F;
+    --danger: #F06D65;
+    --danger-soft: rgba(240, 109, 101, 0.14);
+    --text-primary: #F2EFE9;
+    --text-secondary: #B5AFA7;
+    --text-muted: #8A847D;
+    --border-hairline: rgba(242, 239, 233, 0.10);
+    --border-strong: rgba(242, 239, 233, 0.24);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 10px 28px -8px rgba(0, 0, 0, 0.45);
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: #0a0c0e; color: #eef2f3; display: grid; grid-template-columns: 230px 1fr; height: 100vh; }
-  nav { background: #0f1215; border-right: 1px solid #232a31; padding: 16px 12px; display: flex; flex-direction: column; gap: 6px; }
-  .brand { font-size: 18px; font-weight: 800; color: #53fc18; margin-bottom: 2px; padding: 0 8px; }
-  .sub { font-size: 11px; color: #8e9ba6; margin-bottom: 14px; padding: 0 8px; }
-  nav button { text-align: left; background: transparent; color: #b5c0c9; border: 1px solid transparent; padding: 9px 12px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; }
-  nav button.active, nav button:hover { background: #162c10; color: #53fc18; border-color: #29521f; }
-  main { padding: 18px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
-  .page { display: none; flex-direction: column; gap: 14px; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    display: grid;
+    grid-template-columns: 256px 1fr;
+    height: 100vh;
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+  nav {
+    background: var(--bg-surface);
+    border-right: 1px solid var(--border-hairline);
+    padding: 22px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .brand-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 6px;
+    margin-bottom: 2px;
+  }
+  .brand-wrap { display: flex; align-items: center; gap: 10px; }
+  .brand-mark {
+    width: 28px; height: 28px; border-radius: 7px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    display: grid; place-items: center;
+    font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+  }
+  .brand {
+    font-family: var(--font-serif);
+    font-size: 27px; font-weight: 400; line-height: 1;
+    letter-spacing: -0.02em; color: var(--text-primary);
+  }
+  .sub {
+    font-family: var(--font-mono);
+    font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--text-muted); margin-bottom: 18px; padding: 0 6px;
+  }
+  nav button {
+    text-align: left;
+    background: transparent;
+    color: var(--text-secondary);
+    border: 1px solid transparent;
+    padding: 9px 14px;
+    border-radius: var(--radius-pill);
+    cursor: pointer;
+    font-family: var(--font-sans);
+    font-weight: 500; font-size: 13px;
+    transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+  }
+  nav button:hover { background: var(--bg-subtle); color: var(--text-primary); }
+  nav button.active {
+    background: var(--text-primary);
+    color: var(--bg-canvas);
+    font-weight: 600;
+  }
+  .nav-meta {
+    margin-top: auto;
+    padding: 12px 12px 4px;
+    border-top: 1px solid var(--border-hairline);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    display: flex; flex-direction: column; gap: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  .theme-btn {
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    border-radius: var(--radius-pill);
+    padding: 5px 10px;
+    font-family: var(--font-mono); font-size: 10.5px; font-weight: 500;
+    cursor: pointer;
+    transition: border-color 160ms ease, color 160ms ease, background-color 160ms ease;
+  }
+  .theme-btn:hover { border-color: var(--border-strong); color: var(--text-primary); }
+
+  main {
+    padding: 26px 32px;
+    overflow-y: auto;
+    display: flex; flex-direction: column; gap: 18px;
+    max-width: 1440px; width: 100%; margin: 0 auto;
+  }
+  .page { display: none; flex-direction: column; gap: 18px; }
   .page.active { display: flex; }
-  .grid2 { display: grid; grid-template-columns: 380px 1fr; gap: 14px; }
-  .gridEq { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
-  .card { background: #13171b; border: 1px solid #262e36; border-radius: 12px; padding: 14px 16px; }
-  h2 { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #8e9ba6; margin: 0 0 10px; }
-  label { display: flex; justify-content: space-between; font-size: 12px; color: #b5c0c9; margin: 8px 0 4px; }
-  input[type=text], input[type=password], input[type=number], select, input[type=color], textarea { width: 100%; background: #1a1f24; color: #eef2f3; border: 1px solid #303a44; border-radius: 7px; padding: 7px 9px; font-family: inherit; }
-  input[type=range] { width: 100%; accent-color: #53fc18; }
+  .grid2 { display: grid; grid-template-columns: 390px 1fr; gap: 18px; align-items: start; }
+  .gridEq { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; align-items: start; }
+  .card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-lg);
+    padding: 20px 22px;
+    box-shadow: var(--shadow-sm);
+    transition: border-color 180ms ease-out, box-shadow 180ms ease-out, transform 180ms ease-out;
+  }
+  .card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-md); }
+  h2 {
+    font-family: var(--font-mono);
+    font-size: 10.5px; font-weight: 600;
+    letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--accent);
+    margin: 0 0 12px;
+  }
+  label {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 12px; font-weight: 500;
+    color: var(--text-secondary);
+    margin: 10px 0 5px;
+  }
+  label span {
+    font-family: var(--font-mono);
+    font-size: 11px; color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  input[type=text], input[type=password], input[type=number], select, input[type=color], textarea {
+    width: 100%;
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+    padding: 8px 11px;
+    font-family: var(--font-sans); font-size: 13px;
+    transition: border-color 150ms ease, background-color 150ms ease;
+  }
+  input[type=text]:focus, input[type=password]:focus, input[type=number]:focus, select:focus, textarea:focus {
+    outline: 2px solid var(--accent); outline-offset: 1px;
+    border-color: var(--accent);
+    background: var(--bg-surface);
+  }
+  input[type=color] { padding: 3px; height: 36px; cursor: pointer; }
+  input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  button.btn { background: #1a1f24; color: #eef2f3; border: 1px solid #34404a; border-radius: 7px; padding: 7px 12px; cursor: pointer; font-weight: 600; font-size: 12px; }
-  button.primary { background: #53fc18; color: #061102; border-color: #53fc18; }
-  button.danger { background: #2e1418; color: #ff5662; border-color: #5c262d; }
-  .chk { display: flex; justify-content: flex-start; gap: 8px; align-items: center; font-size: 12.5px; margin: 6px 0; cursor: pointer; }
-  .chk input { accent-color: #53fc18; width: 15px; height: 15px; }
+  button.btn {
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-pill);
+    padding: 8px 15px;
+    cursor: pointer;
+    font-family: var(--font-sans); font-weight: 600; font-size: 12px;
+    transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+  }
+  button.btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+  button.btn:active { transform: scale(0.97); }
+  button.primary {
+    background: var(--accent); color: var(--accent-ink);
+    border-color: var(--accent);
+  }
+  button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  button.danger {
+    background: var(--danger-soft); color: var(--danger);
+    border-color: transparent;
+  }
+  button.danger:hover { border-color: var(--danger); }
+  .chk {
+    display: flex; justify-content: flex-start; gap: 9px; align-items: center;
+    font-size: 12.5px; color: var(--text-secondary);
+    margin: 7px 0; cursor: pointer;
+  }
+  .chk input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
   .chks { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0; }
   .chks label { margin: 0; gap: 5px; align-items: center; font-size: 12px; cursor: pointer; }
   .feed { display: flex; flex-direction: column; gap: 8px; max-height: 540px; overflow-y: auto; }
-  .fmsg { background: #191f24; border: 1px solid #28313a; border-radius: 9px; padding: 9px 12px; font-size: 13px; }
-  .fmsg b { color: #53fc18; margin-right: 6px; }
-  .preview { width: 100%; aspect-ratio: 16 / 9; background: radial-gradient(circle at 30% 20%, #1d2830, #0b0e11); border: 1px solid #2b353e; border-radius: 12px; overflow: hidden; }
+  .fmsg {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    border-radius: 12px;
+    padding: 10px 14px; font-size: 13px; line-height: 1.45;
+  }
+  .fmsg b { color: var(--accent); margin-right: 7px; font-weight: 600; }
+  .preview {
+    width: 100%; aspect-ratio: 16 / 9;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: 14px; overflow: hidden;
+  }
   .preview iframe { width: 100%; height: 100%; border: 0; background: transparent; }
-  .widgets { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 10px; }
-  .wcard { background: #13171b; border: 1px solid #262e36; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
-  .wcard b { font-size: 13px; color: #53fc18; }
-  .wcard small { color: #8e9ba6; font-size: 11px; word-break: break-all; }
-  .pill { font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 99px; background: #162c10; color: #53fc18; }
-  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
-  .stat { background: #1a1f24; border: 1px solid #2b343d; border-radius: 8px; padding: 8px 10px; text-align: center; }
-  .stat small { display: block; font-size: 10px; color: #8e9ba6; letter-spacing: 0.06em; }
-  .stat b { font-size: 14px; color: #53fc18; }
-  .meter { height: 7px; background: #1a1f24; border-radius: 99px; overflow: hidden; margin-top: 4px; }
-  .meter > div { height: 100%; background: #53fc18; width: 0%; transition: width 0.15s; }
-  .status { font-size: 12px; color: #53fc18; min-height: 16px; }
+  .widgets { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 12px; }
+  .wcard {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: 14px; padding: 13px 15px;
+    display: flex; flex-direction: column; gap: 7px;
+    transition: border-color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
+  }
+  .wcard:hover { border-color: var(--border-strong); transform: translateY(-2px); box-shadow: var(--shadow-md); }
+  .wcard b { font-family: var(--font-serif); font-size: 20px; font-weight: 400; color: var(--text-primary); }
+  .wcard small { font-family: var(--font-mono); color: var(--text-muted); font-size: 10.5px; word-break: break-all; }
+  .pill {
+    font-family: var(--font-mono);
+    font-size: 10.5px; font-weight: 600;
+    padding: 4px 10px; border-radius: var(--radius-pill);
+    background: var(--accent-soft); color: var(--accent);
+    letter-spacing: 0.04em;
+    font-variant-numeric: tabular-nums;
+  }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+  .stat {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    border-radius: 12px; padding: 10px 10px; text-align: center;
+  }
+  .stat small {
+    display: block; font-family: var(--font-mono);
+    font-size: 9.5px; color: var(--text-muted);
+    letter-spacing: 0.08em; margin-bottom: 3px;
+  }
+  .stat b {
+    font-family: var(--font-mono); font-size: 13.5px;
+    color: var(--text-primary); font-variant-numeric: tabular-nums;
+  }
+  .meter { height: 6px; background: var(--bg-subtle); border-radius: var(--radius-pill); overflow: hidden; margin-top: 4px; }
+  .meter > div { height: 100%; background: var(--accent); width: 0%; transition: width 0.15s; border-radius: var(--radius-pill); }
+  .status { font-family: var(--font-mono); font-size: 11px; color: var(--accent); min-height: 16px; }
+  @media (max-width: 960px) {
+    body { grid-template-columns: 1fr; height: auto; }
+    nav { border-right: 0; border-bottom: 1px solid var(--border-hairline); }
+    .grid2 { grid-template-columns: 1fr; }
+    main { padding: 18px 16px; }
+  }
 </style>
 </head>
 <body>
   <nav>
-    <div class="brand">KickHelper</div>
-    <div class="sub">Web Dashboard &amp; Studio</div>
+    <div class="brand-row">
+      <div class="brand-wrap">
+        <div class="brand-mark">KH</div>
+        <div class="brand">KickHelper</div>
+      </div>
+      <button class="theme-btn" id="themeToggle" onclick="toggleTheme()" title="Tema degistir">Acik</button>
+    </div>
+    <div class="sub">Yayın &amp; Overlay Stüdyosu</div>
     <button class="active" onclick="showTab('tts', this)">TTS &amp; Canli Chat</button>
     <button onclick="showTab('clip', this)">Klip &amp; OBS</button>
     <button onclick="showTab('studio', this)">Overlay Studio</button>
     <button onclick="showTab('mod', this)">Yayin, Bot &amp; Sistem</button>
-    <div style="margin-top:auto;padding:8px;font-size:11px;color:#8e9ba6;display:flex;flex-direction:column;gap:4px">
+    <div class="nav-meta">
       <div id="navOauth">OAuth: yukleniyor...</div>
       <div id="navLive">Yayin: -</div>
       <div id="navBuf">Buffer: -</div>
@@ -888,7 +1132,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <h2 style="margin:0">Canli Chat &amp; TTS Akisi</h2>
             <span class="pill" id="liveBadge">Hazir</span>
           </div>
-          <div id="nowSpeaking" class="fmsg" style="border-color:#53fc18;margin-bottom:10px">Sessiz — mesaj bekleniyor</div>
+          <div id="nowSpeaking" class="fmsg" style="border-color:var(--accent);margin-bottom:10px">Sessiz — mesaj bekleniyor</div>
           <div id="chatFeed" class="feed"></div>
         </div>
       </div>
@@ -1117,7 +1361,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <button class="btn" onclick="testDonation()">Test Bagis</button>
           </div>
           <div id="revStatus" class="status" style="margin-top:6px"></div>
-          <div style="font-size:11px;color:#8e9ba6;margin-top:4px">Not: message alani opsiyoneldir. Bos birakirsan sadece gonderen + tutar ekrana cikar ve TTS ile okunur.</div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:6px">Not: message alani opsiyoneldir. Bos birakirsan sadece gonderen + tutar ekrana cikar ve TTS ile okunur.</div>
         </div>
         <div class="card">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
@@ -1145,6 +1389,18 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     </section>
   </main>
 <script>
+  function applyTheme(t) {
+    document.documentElement.setAttribute("data-theme", t);
+    localStorage.setItem("kh_theme", t);
+    const b = document.getElementById("themeToggle");
+    if (b) b.textContent = t === "dark" ? "Acik" : "Koyu";
+  }
+  function toggleTheme() {
+    const cur = document.documentElement.getAttribute("data-theme") || "dark";
+    applyTheme(cur === "dark" ? "light" : "dark");
+  }
+  applyTheme(localStorage.getItem("kh_theme") || "dark");
+
   function showTab(name, btn) {
     document.querySelectorAll(".page").forEach((p) => p.classList.remove("active"));
     document.querySelectorAll("nav button").forEach((b) => b.classList.remove("active"));
