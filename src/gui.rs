@@ -110,6 +110,8 @@ enum UiMsg {
     TriggerPtt,
     ChatMessageId { key: String, id: String },
     WebSettingsChanged,
+    WebStateHandle(Arc<Mutex<WebAppState>>),
+    WebActionPatch(WebAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -912,6 +914,8 @@ struct KickTtsApp {
     stats: Arc<Mutex<StreamStats>>,
 
     live_settings: Arc<Mutex<LiveSettings>>,
+    web_state: Option<Arc<Mutex<WebAppState>>>,
+    last_web_sync: Instant,
     cmd_tx: mpsc::UnboundedSender<BackendCmd>,
     ui_tx: std::sync::mpsc::Sender<UiMsg>,
     ui_rx: std::sync::mpsc::Receiver<UiMsg>,
@@ -1213,6 +1217,8 @@ impl KickTtsApp {
             soundboard_chat_enabled: saved.soundboard_chat_enabled,
             soundboard_perms: saved.soundboard_perms,
             sfx_cancel,
+            web_state: None,
+            last_web_sync: Instant::now() - Duration::from_secs(5),
             active_poll: None,
             profile_list: list_profiles(),
             selected_profile: String::new(),
@@ -1407,6 +1413,235 @@ impl KickTtsApp {
         self.persist_session();
     }
 
+    fn sync_web_state(&self) {
+        let Some(ref handle) = self.web_state else {
+            return;
+        };
+        let mut st = handle.lock().unwrap();
+        st.channel = self.channel.clone();
+        st.chatroom_id = self.connected_room.or_else(|| self.chatroom_id_text.trim().parse().ok());
+        st.speed = self.speed;
+        st.tts_volume = self.tts_volume;
+        st.delay_seconds = self.delay_seconds;
+        st.read_username = self.read_username;
+        st.greeter_enabled = self.greeter_enabled;
+        st.ducking_enabled = self.ducking_enabled;
+        st.muted = self.muted;
+        st.obs_ws_port = self.obs_ws_port;
+        st.has_oauth = !self.chat_bot_token.trim().is_empty();
+        let mut ex = serde_json::Map::new();
+        ex.insert("vip_speed_mult".into(), serde_json::json!(self.vip_speed_mult));
+        ex.insert("ducking_level".into(), serde_json::json!(self.ducking_level));
+        ex.insert("alerts_enabled".into(), serde_json::json!(self.alerts_enabled));
+        ex.insert("tts_perms".into(), serde_json::json!(self.tts_perms));
+        ex.insert("banned_words".into(), serde_json::json!(self.banned_words_csv));
+        ex.insert("blacklist_users".into(), serde_json::json!(self.blacklist_users_csv));
+        ex.insert("clip_buffering".into(), serde_json::json!(self.clip_engine.is_buffering()));
+        ex.insert("clip_ram_mb".into(), serde_json::json!(self.clip_engine.buffer_ram_bytes() as f64 / 1_048_576.0));
+        ex.insert("clip_frames".into(), serde_json::json!(self.clip_engine.buffered_frames()));
+        ex.insert("clip_mic_peak".into(), serde_json::json!(self.clip_engine.mic_peak()));
+        ex.insert("clip_status".into(), serde_json::json!(self.clip_status));
+        ex.insert("clip_last_trigger".into(), serde_json::json!(self.clip_engine.last_trigger_reason().unwrap_or_default()));
+        ex.insert("clip_output_dir".into(), serde_json::json!(self.clip_output_text));
+        ex.insert("clip_hotkey_vk".into(), serde_json::json!(self.clip_cfg.hotkey_vk));
+        ex.insert("clip_buffer_seconds".into(), serde_json::json!(self.clip_cfg.buffer_seconds));
+        ex.insert("clip_fps".into(), serde_json::json!(self.clip_cfg.fps));
+        ex.insert("clip_scale_percent".into(), serde_json::json!(self.clip_cfg.scale_percent));
+        ex.insert("clip_jpeg_quality".into(), serde_json::json!(self.clip_cfg.jpeg_quality));
+        ex.insert("clip_record_mic".into(), serde_json::json!(self.clip_cfg.record_mic_audio));
+        ex.insert("clip_record_system".into(), serde_json::json!(self.clip_cfg.record_system_audio));
+        ex.insert("clip_sound_enabled".into(), serde_json::json!(self.clip_cfg.sound_trigger_enabled));
+        ex.insert("clip_sound_threshold".into(), serde_json::json!(self.clip_cfg.sound_trigger_threshold));
+        ex.insert("clip_laughter_enabled".into(), serde_json::json!(self.clip_cfg.laughter_trigger_enabled));
+        ex.insert("clip_laughter_threshold".into(), serde_json::json!(self.clip_cfg.laughter_threshold));
+        ex.insert("clip_system_audio_enabled".into(), serde_json::json!(self.clip_cfg.system_audio_enabled));
+        ex.insert("clip_system_audio_threshold".into(), serde_json::json!(self.clip_cfg.system_audio_threshold));
+        ex.insert("clip_delay_secs".into(), serde_json::json!(self.clip_delay_secs));
+        ex.insert("clip_periodic_secs".into(), serde_json::json!(self.clip_cfg.periodic_auto_clip_secs));
+        ex.insert("clip_on_chat_command".into(), serde_json::json!(self.clip_on_chat_command));
+        ex.insert("auto_buffer_on_live".into(), serde_json::json!(self.auto_buffer_on_live));
+        ex.insert("stream_is_live".into(), serde_json::json!(self.stream_is_live));
+        ex.insert("obs_ws_enabled".into(), serde_json::json!(self.obs_ws_enabled));
+        ex.insert("obs_ws_port".into(), serde_json::json!(self.obs_ws_port));
+        ex.insert("obs_scene_name".into(), serde_json::json!(self.obs_scene_name));
+        ex.insert("obs_auto_shorts".into(), serde_json::json!(self.obs_auto_shorts));
+        ex.insert("obs_watch_dir".into(), serde_json::json!(self.obs_watch_dir));
+        ex.insert("goal_title".into(), serde_json::json!(self.goal_title));
+        ex.insert("goal_current".into(), serde_json::json!(self.goal_current));
+        ex.insert("goal_target".into(), serde_json::json!(self.goal_target));
+        ex.insert("hype_enabled".into(), serde_json::json!(self.hype_enabled));
+        ex.insert("minigames_enabled".into(), serde_json::json!(self.minigames_enabled));
+        ex.insert("soundboard_chat_enabled".into(), serde_json::json!(self.soundboard_chat_enabled));
+        ex.insert("soundboard_dir".into(), serde_json::json!(self.soundboard_dir));
+        ex.insert("soundboard_volume".into(), serde_json::json!(self.soundboard_volume));
+        ex.insert("chat_bot_broadcaster_id".into(), serde_json::json!(self.chat_bot_broadcaster_id));
+        ex.insert("chat_bot_client_id".into(), serde_json::json!(self.chat_bot_client_id));
+        ex.insert("chat_bot_enabled".into(), serde_json::json!(self.chat_bot_enabled));
+        ex.insert("chat_bot_reply_clips".into(), serde_json::json!(self.chat_bot_reply_clips));
+        ex.insert("chat_bot_reply_polls".into(), serde_json::json!(self.chat_bot_reply_polls));
+        ex.insert("minimize_to_tray".into(), serde_json::json!(self.minimize_to_tray));
+        ex.insert("windows_autostart".into(), serde_json::json!(self.windows_autostart));
+        st.extra = serde_json::Value::Object(ex);
+    }
+
+    fn apply_web_action(&mut self, act: WebAction) {
+        match act.action.as_str() {
+            "update_settings" => {
+                let mut clip_changed = false;
+                if let Some(obj) = act.settings.as_object() {
+                    if let Some(v) = obj.get("vip_speed_mult").and_then(|x| x.as_f64()) { self.vip_speed_mult = (v as f32).clamp(0.5, 2.0); }
+                    if let Some(v) = obj.get("ducking_level").and_then(|x| x.as_f64()) { self.ducking_level = (v as f32).clamp(0.05, 0.95); }
+                    if let Some(v) = obj.get("alerts_enabled").and_then(|x| x.as_bool()) { self.alerts_enabled = v; }
+                    if let Some(v) = obj.get("tts_perms") {
+                        if let Ok(p) = serde_json::from_value::<RolePermissions>(v.clone()) {
+                            self.tts_perms = p;
+                        }
+                    }
+                    if let Some(v) = obj.get("banned_words").and_then(|x| x.as_str()) { self.banned_words_csv = v.to_string(); }
+                    if let Some(v) = obj.get("blacklist_users").and_then(|x| x.as_str()) { self.blacklist_users_csv = v.to_string(); }
+                    if let Some(v) = obj.get("clip_output_dir").and_then(|x| x.as_str()) {
+                        self.clip_output_text = v.trim().to_string();
+                        if !self.clip_output_text.is_empty() {
+                            self.clip_cfg.output_dir = PathBuf::from(&self.clip_output_text);
+                            clip_changed = true;
+                        }
+                    }
+                    if let Some(v) = obj.get("clip_hotkey_vk").and_then(|x| x.as_u64()) { self.clip_cfg.hotkey_vk = v as u16; clip_changed = true; }
+                    if let Some(v) = obj.get("clip_buffer_seconds").and_then(|x| x.as_u64()) { self.clip_cfg.buffer_seconds = (v as u32).clamp(5, 60); clip_changed = true; }
+                    if let Some(v) = obj.get("clip_fps").and_then(|x| x.as_u64()) { self.clip_cfg.fps = (v as u32).clamp(5, 30); clip_changed = true; }
+                    if let Some(v) = obj.get("clip_scale_percent").and_then(|x| x.as_u64()) { self.clip_cfg.scale_percent = (v as u8).clamp(25, 100); clip_changed = true; }
+                    if let Some(v) = obj.get("clip_jpeg_quality").and_then(|x| x.as_u64()) { self.clip_cfg.jpeg_quality = (v as u8).clamp(30, 95); clip_changed = true; }
+                    if let Some(v) = obj.get("clip_record_mic").and_then(|x| x.as_bool()) { self.clip_cfg.record_mic_audio = v; clip_changed = true; }
+                    if let Some(v) = obj.get("clip_record_system").and_then(|x| x.as_bool()) { self.clip_cfg.record_system_audio = v; clip_changed = true; }
+                    if let Some(v) = obj.get("clip_sound_enabled").and_then(|x| x.as_bool()) { self.clip_cfg.sound_trigger_enabled = v; clip_changed = true; }
+                    if let Some(v) = obj.get("clip_sound_threshold").and_then(|x| x.as_f64()) { self.clip_cfg.sound_trigger_threshold = (v as f32).clamp(0.1, 1.0); clip_changed = true; }
+                    if let Some(v) = obj.get("clip_laughter_enabled").and_then(|x| x.as_bool()) { self.clip_cfg.laughter_trigger_enabled = v; clip_changed = true; }
+                    if let Some(v) = obj.get("clip_laughter_threshold").and_then(|x| x.as_f64()) { self.clip_cfg.laughter_threshold = (v as f32).clamp(0.05, 0.5); clip_changed = true; }
+                    if let Some(v) = obj.get("clip_system_audio_enabled").and_then(|x| x.as_bool()) { self.clip_cfg.system_audio_enabled = v; clip_changed = true; }
+                    if let Some(v) = obj.get("clip_system_audio_threshold").and_then(|x| x.as_f64()) { self.clip_cfg.system_audio_threshold = (v as f32).clamp(0.1, 1.0); clip_changed = true; }
+                    if let Some(v) = obj.get("clip_delay_secs").and_then(|x| x.as_f64()) { self.clip_delay_secs = (v as f32).clamp(0.0, 20.0); self.clip_cfg.post_trigger_delay_secs = self.clip_delay_secs; clip_changed = true; }
+                    if let Some(v) = obj.get("clip_periodic_secs").and_then(|x| x.as_u64()) { self.clip_cfg.periodic_auto_clip_secs = (v as u32).min(300); clip_changed = true; }
+                    if let Some(v) = obj.get("clip_on_chat_command").and_then(|x| x.as_bool()) { self.clip_on_chat_command = v; }
+                    if let Some(v) = obj.get("auto_buffer_on_live").and_then(|x| x.as_bool()) { self.auto_buffer_on_live = v; }
+                    if let Some(v) = obj.get("obs_ws_enabled").and_then(|x| x.as_bool()) { self.obs_ws_enabled = v; }
+                    if let Some(v) = obj.get("obs_ws_port").and_then(|x| x.as_u64()) { self.obs_ws_port = (v as u16).max(1); }
+                    if let Some(v) = obj.get("obs_ws_password").and_then(|x| x.as_str()) { self.obs_ws_password = v.to_string(); }
+                    if let Some(v) = obj.get("obs_scene_name").and_then(|x| x.as_str()) { self.obs_scene_name = v.to_string(); }
+                    if let Some(v) = obj.get("obs_auto_shorts").and_then(|x| x.as_bool()) { self.obs_auto_shorts = v; }
+                    if let Some(v) = obj.get("obs_watch_dir").and_then(|x| x.as_str()) {
+                        self.obs_watch_dir = v.to_string();
+                        self.obs_seen_files.clear();
+                    }
+                    if let Some(v) = obj.get("goal_title").and_then(|x| x.as_str()) { self.goal_title = v.to_string(); }
+                    if let Some(v) = obj.get("hype_enabled").and_then(|x| x.as_bool()) { self.hype_enabled = v; }
+                    if let Some(v) = obj.get("minigames_enabled").and_then(|x| x.as_bool()) { self.minigames_enabled = v; }
+                    if let Some(v) = obj.get("soundboard_chat_enabled").and_then(|x| x.as_bool()) { self.soundboard_chat_enabled = v; }
+                    if let Some(v) = obj.get("soundboard_dir").and_then(|x| x.as_str()) {
+                        self.soundboard_dir = v.to_string();
+                        self.soundboard_items = scan_soundboard_dir(&self.soundboard_dir);
+                    }
+                    if let Some(v) = obj.get("soundboard_volume").and_then(|x| x.as_f64()) { self.soundboard_volume = (v as f32).clamp(0.0, 2.0); }
+                    if let Some(v) = obj.get("chat_bot_broadcaster_id").and_then(|x| x.as_str()) { self.chat_bot_broadcaster_id = v.trim().to_string(); }
+                    if let Some(v) = obj.get("chat_bot_client_id").and_then(|x| x.as_str()) { self.chat_bot_client_id = v.trim().to_string(); }
+                    if let Some(v) = obj.get("chat_bot_client_secret").and_then(|x| x.as_str()) { self.chat_bot_client_secret = v.trim().to_string(); }
+                    if let Some(v) = obj.get("chat_bot_enabled").and_then(|x| x.as_bool()) { self.chat_bot_enabled = v; }
+                    if let Some(v) = obj.get("chat_bot_reply_clips").and_then(|x| x.as_bool()) { self.chat_bot_reply_clips = v; }
+                    if let Some(v) = obj.get("chat_bot_reply_polls").and_then(|x| x.as_bool()) { self.chat_bot_reply_polls = v; }
+                    if let Some(v) = obj.get("minimize_to_tray").and_then(|x| x.as_bool()) { self.minimize_to_tray = v; }
+                }
+                if clip_changed {
+                    self.clip_engine.update_config(self.clip_cfg.clone());
+                }
+                self.sync_settings();
+                self.persist_session();
+                self.sync_web_state();
+            }
+            "clip_start" => {
+                if !self.clip_output_text.trim().is_empty() {
+                    self.clip_cfg.output_dir = PathBuf::from(self.clip_output_text.trim());
+                }
+                self.clip_engine.update_config(self.clip_cfg.clone());
+                self.clip_engine.start_buffering();
+                self.clip_status = "Arka plan kayit basladi.".to_string();
+                self.clip_status_is_err = false;
+                self.sync_web_state();
+            }
+            "clip_stop" => {
+                self.clip_engine.stop_buffering();
+                self.clip_status = "Buffer durduruldu.".to_string();
+                self.clip_status_is_err = false;
+                self.sync_web_state();
+            }
+            "clip_save" => {
+                match self.save_clip_with_sidecar("Web") {
+                    Ok(info) => {
+                        self.clip_status = format!("Kaydedildi ({:.2} MB)", info.size_bytes as f64 / 1_048_576.0);
+                        self.clip_status_is_err = false;
+                    }
+                    Err(err) => {
+                        if !self.obs_ws_enabled {
+                            self.clip_status = err.to_string();
+                            self.clip_status_is_err = true;
+                        }
+                    }
+                }
+                self.sync_web_state();
+            }
+            "clip_calibrate" => {
+                self.calibrating = true;
+                self.cal_start = Some(Instant::now());
+                self.cal_max_mic = 0.0;
+                self.cal_max_sys = 0.0;
+                self.clip_status = "5 sn kalibrasyon basladi...".to_string();
+                self.clip_status_is_err = false;
+                self.sync_web_state();
+            }
+            "obs_save_replay" => {
+                let _ = self.cmd_tx.send(BackendCmd::ObsSaveReplay {
+                    port: self.obs_ws_port,
+                    password: self.obs_ws_password.clone(),
+                });
+            }
+            "obs_start_replay" => {
+                let _ = self.cmd_tx.send(BackendCmd::ObsStartReplay {
+                    port: self.obs_ws_port,
+                    password: self.obs_ws_password.clone(),
+                });
+            }
+            "obs_set_scene" => {
+                let scene = act.scene.trim().to_string();
+                if !scene.is_empty() {
+                    self.obs_scene_name = scene.clone();
+                    self.persist_session();
+                    let _ = self.cmd_tx.send(BackendCmd::ObsSetScene {
+                        port: self.obs_ws_port,
+                        password: self.obs_ws_password.clone(),
+                        scene,
+                    });
+                }
+            }
+            "set_autostart" => {
+                let enabled = act.muted.unwrap_or(false);
+                self.windows_autostart = enabled;
+                set_windows_autostart(enabled);
+                self.sync_web_state();
+            }
+            "refresh_token" => {
+                if !self.chat_bot_client_id.is_empty()
+                    && !self.chat_bot_client_secret.is_empty()
+                    && !self.chat_bot_refresh_token.is_empty()
+                {
+                    let _ = self.cmd_tx.send(BackendCmd::RefreshToken {
+                        client_id: self.chat_bot_client_id.clone(),
+                        client_secret: self.chat_bot_client_secret.clone(),
+                        refresh_token: self.chat_bot_refresh_token.clone(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn persist_session(&self) {
         save_session(&self.snapshot_session());
     }
@@ -1576,6 +1811,12 @@ impl KickTtsApp {
                     self.clip_status_is_err = false;
                 }
             }
+        }
+
+        // Sync live telemetry/settings to Web Dashboard every 500ms
+        if self.last_web_sync.elapsed() >= Duration::from_millis(500) {
+            self.last_web_sync = now;
+            self.sync_web_state();
         }
 
         // Poll Kick live stats every 25s when logged in
@@ -2008,6 +2249,14 @@ impl KickTtsApp {
                     self.ducking_enabled = duck;
                     self.muted = muted;
                     self.persist_session();
+                    self.sync_web_state();
+                }
+                UiMsg::WebStateHandle(handle) => {
+                    self.web_state = Some(handle);
+                    self.sync_web_state();
+                }
+                UiMsg::WebActionPatch(act) => {
+                    self.apply_web_action(act);
                 }
                 UiMsg::ExportStatus(status, is_err) => {
                     self.clip_status = status;
@@ -6433,8 +6682,10 @@ async fn run_backend(
                         muted: s.muted,
                         obs_ws_port: 4455,
                         has_oauth: !s.chat_bot_token.trim().is_empty(),
+                        extra: serde_json::Value::Null,
                     }
                 }));
+                let _ = ui_tx.send(UiMsg::WebStateHandle(Arc::clone(&app_state_arc)));
                 let act_settings = Arc::clone(&live_settings);
                 let act_cmd = self_cmd_tx.clone();
                 let act_tts = tts_tx.clone();
@@ -6511,23 +6762,10 @@ async fn run_backend(
                                 }
                                 let _ = act_ui.send(UiMsg::WebSettingsChanged);
                             }
-                            "obs_save_replay" => {
-                                let _ = send_obs_request(4455, "", "SaveReplayBuffer").await;
-                            }
-                            "obs_start_replay" => {
-                                let _ = send_obs_request(4455, "", "StartReplayBuffer").await;
-                            }
-                            "obs_set_scene" => {
-                                if !act.scene.trim().is_empty() {
-                                    let data = serde_json::json!({ "sceneName": act.scene.trim() });
-                                    let _ = send_obs_request_with_data(
-                                        4455,
-                                        "",
-                                        "SetCurrentProgramScene",
-                                        Some(data),
-                                    )
-                                    .await;
-                                }
+                            "obs_save_replay" | "obs_start_replay" | "obs_set_scene"
+                            | "update_settings" | "clip_start" | "clip_stop" | "clip_save"
+                            | "clip_calibrate" | "set_autostart" | "refresh_token" => {
+                                let _ = act_ui.send(UiMsg::WebActionPatch(act));
                             }
                             "bot_action" => {
                                 let (tok, bid_s) = {

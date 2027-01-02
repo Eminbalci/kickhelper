@@ -282,6 +282,8 @@ pub struct WebAction {
     pub greeter_enabled: Option<bool>,
     #[serde(default)]
     pub ducking_enabled: Option<bool>,
+    #[serde(default)]
+    pub settings: serde_json::Value,
 }
 
 /// Live application state snapshot exposed at `GET /api/app`.
@@ -298,6 +300,7 @@ pub struct WebAppState {
     pub muted: bool,
     pub obs_ws_port: u16,
     pub has_oauth: bool,
+    pub extra: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -759,11 +762,12 @@ const STUDIO_HTML: &str = r##"<!doctype html>
   main { padding: 18px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
   .page { display: none; flex-direction: column; gap: 14px; }
   .page.active { display: flex; }
-  .grid2 { display: grid; grid-template-columns: 360px 1fr; gap: 14px; }
+  .grid2 { display: grid; grid-template-columns: 380px 1fr; gap: 14px; }
+  .gridEq { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
   .card { background: #13171b; border: 1px solid #262e36; border-radius: 12px; padding: 14px 16px; }
   h2 { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #8e9ba6; margin: 0 0 10px; }
   label { display: flex; justify-content: space-between; font-size: 12px; color: #b5c0c9; margin: 8px 0 4px; }
-  input[type=text], input[type=number], select, input[type=color], textarea { width: 100%; background: #1a1f24; color: #eef2f3; border: 1px solid #303a44; border-radius: 7px; padding: 7px 9px; font-family: inherit; }
+  input[type=text], input[type=password], input[type=number], select, input[type=color], textarea { width: 100%; background: #1a1f24; color: #eef2f3; border: 1px solid #303a44; border-radius: 7px; padding: 7px 9px; font-family: inherit; }
   input[type=range] { width: 100%; accent-color: #53fc18; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   button.btn { background: #1a1f24; color: #eef2f3; border: 1px solid #34404a; border-radius: 7px; padding: 7px 12px; cursor: pointer; font-weight: 600; font-size: 12px; }
@@ -771,7 +775,9 @@ const STUDIO_HTML: &str = r##"<!doctype html>
   button.danger { background: #2e1418; color: #ff5662; border-color: #5c262d; }
   .chk { display: flex; gap: 8px; align-items: center; font-size: 12.5px; margin: 6px 0; cursor: pointer; }
   .chk input { accent-color: #53fc18; width: 15px; height: 15px; }
-  .feed { display: flex; flex-direction: column; gap: 8px; max-height: 460px; overflow-y: auto; }
+  .chks { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0; }
+  .chks label { margin: 0; gap: 5px; align-items: center; font-size: 12px; cursor: pointer; }
+  .feed { display: flex; flex-direction: column; gap: 8px; max-height: 540px; overflow-y: auto; }
   .fmsg { background: #191f24; border: 1px solid #28313a; border-radius: 9px; padding: 9px 12px; font-size: 13px; }
   .fmsg b { color: #53fc18; margin-right: 6px; }
   .preview { width: 100%; aspect-ratio: 16 / 9; background: radial-gradient(circle at 30% 20%, #1d2830, #0b0e11); border: 1px solid #2b353e; border-radius: 12px; overflow: hidden; }
@@ -781,19 +787,27 @@ const STUDIO_HTML: &str = r##"<!doctype html>
   .wcard b { font-size: 13px; color: #53fc18; }
   .wcard small { color: #8e9ba6; font-size: 11px; word-break: break-all; }
   .pill { font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 99px; background: #162c10; color: #53fc18; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
+  .stat { background: #1a1f24; border: 1px solid #2b343d; border-radius: 8px; padding: 8px 10px; text-align: center; }
+  .stat small { display: block; font-size: 10px; color: #8e9ba6; letter-spacing: 0.06em; }
+  .stat b { font-size: 14px; color: #53fc18; }
+  .meter { height: 7px; background: #1a1f24; border-radius: 99px; overflow: hidden; margin-top: 4px; }
+  .meter > div { height: 100%; background: #53fc18; width: 0%; transition: width 0.15s; }
   .status { font-size: 12px; color: #53fc18; min-height: 16px; }
 </style>
 </head>
 <body>
   <nav>
     <div class="brand">KickHelper</div>
-    <div class="sub">Web Dashboard &amp; Overlay Studio</div>
+    <div class="sub">Web Dashboard &amp; Studio</div>
     <button class="active" onclick="showTab('tts', this)">TTS &amp; Canli Chat</button>
+    <button onclick="showTab('clip', this)">Klip &amp; OBS</button>
     <button onclick="showTab('studio', this)">Overlay Studio</button>
-    <button onclick="showTab('obs', this)">Klip, OBS &amp; Sayaclar</button>
-    <button onclick="showTab('mod', this)">Yayin &amp; Moderasyon</button>
-    <div style="margin-top:auto;padding:8px;font-size:11px;color:#8e9ba6">
-      <div id="navOauth">Durum: yukleniyor...</div>
+    <button onclick="showTab('mod', this)">Yayin, Bot &amp; Sistem</button>
+    <div style="margin-top:auto;padding:8px;font-size:11px;color:#8e9ba6;display:flex;flex-direction:column;gap:4px">
+      <div id="navOauth">OAuth: yukleniyor...</div>
+      <div id="navLive">Yayin: -</div>
+      <div id="navBuf">Buffer: -</div>
     </div>
   </nav>
   <main>
@@ -811,26 +825,46 @@ const STUDIO_HTML: &str = r##"<!doctype html>
               <button class="btn primary" onclick="doConnect()">Baglan</button>
               <button class="btn danger" onclick="apiAction({action:'disconnect'})">Kes</button>
               <button class="btn" onclick="apiAction({action:'oauth_login'})">Kick Giris</button>
+              <button class="btn" onclick="apiAction({action:'refresh_token'})">Token Yenile</button>
             </div>
           </div>
           <div class="card">
-            <h2>TTS Ayarlari</h2>
+            <h2>TTS &amp; Ses Ayarlari</h2>
             <label>Ses Seviyesi <span id="volVal">100%</span></label>
             <input id="ttsVol" type="range" min="0" max="2" step="0.05" value="1" oninput="syncTts()" />
             <label>Konusma Hizi <span id="spdVal">1.00x</span></label>
             <input id="ttsSpd" type="range" min="0.5" max="2.0" step="0.05" value="1" oninput="syncTts()" />
+            <label>VIP Hiz Carpani <span id="vipVal">1.15x</span></label>
+            <input id="vipSpd" type="range" min="0.5" max="2.0" step="0.05" value="1.15" oninput="pushPatch({vip_speed_mult:parseFloat(this.value)});document.getElementById('vipVal').textContent=parseFloat(this.value).toFixed(2)+'x'" />
             <label>Silinme Kontrol Gecikmesi <span id="dlyVal">3.0s</span></label>
             <input id="ttsDly" type="range" min="0" max="15" step="0.5" value="3" oninput="syncTts()" />
             <label class="chk"><input id="chkUser" type="checkbox" checked onchange="syncTts()" /> Gonderen kullanici adini oku</label>
             <label class="chk"><input id="chkGreet" type="checkbox" checked onchange="syncTts()" /> Yeni izleyiciye 'Hos geldin!' de</label>
+            <label class="chk"><input id="chkAlerts" type="checkbox" checked onchange="pushPatch({alerts_enabled:this.checked})" /> Takip/Abone sesli bildirimleri</label>
             <label class="chk"><input id="chkDuck" type="checkbox" onchange="syncTts()" /> Auto-Ducking</label>
+            <label>Ducking Seviyesi <span id="duckLvlVal">35%</span></label>
+            <input id="duckLvl" type="range" min="0.05" max="0.95" step="0.05" value="0.35" oninput="pushPatch({ducking_level:parseFloat(this.value)});document.getElementById('duckLvlVal').textContent=Math.round(this.value*100)+'%'" />
+            <label style="margin-top:8px">Kimler Okuyabilsin (TTS)</label>
+            <div class="chks">
+              <label><input id="pBroad" type="checkbox" checked onchange="syncPerms()" /> Yayinci</label>
+              <label><input id="pMod" type="checkbox" checked onchange="syncPerms()" /> Mod</label>
+              <label><input id="pVip" type="checkbox" checked onchange="syncPerms()" /> VIP/OG</label>
+              <label><input id="pSub" type="checkbox" checked onchange="syncPerms()" /> Abone</label>
+              <label><input id="pFol" type="checkbox" checked onchange="syncPerms()" /> Takipci</label>
+              <label><input id="pAll" type="checkbox" checked onchange="syncPerms()" /> Herkes</label>
+            </div>
             <div class="row" style="margin-top:8px">
               <button class="btn danger" onclick="apiAction({action:'skip'})">Atla (!skip)</button>
               <button class="btn" id="muteBtn" onclick="toggleMute()">TTS Sustur</button>
             </div>
           </div>
           <div class="card">
-            <h2>Hizli Ses Testi</h2>
+            <h2>Filtreler &amp; Hizli Test</h2>
+            <label>Yasakli Kelimeler (virgulle)</label>
+            <input id="bannedWords" type="text" placeholder="kelime1, kelime2" onchange="pushPatch({banned_words:this.value})" />
+            <label>Kara Liste Kullanicilar (virgulle)</label>
+            <input id="blacklistUsers" type="text" placeholder="bot1, troll2" onchange="pushPatch({blacklist_users:this.value})" />
+            <label style="margin-top:10px">Hizli Ses Testi</label>
             <textarea id="speakBox" rows="2" placeholder="Merhaba yayin!"></textarea>
             <button class="btn primary" style="width:100%;margin-top:8px" onclick="doSpeak()">Simdi Oku</button>
           </div>
@@ -838,7 +872,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
         <div class="card" style="display:flex;flex-direction:column">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
             <h2 style="margin:0">Canli Chat &amp; TTS Akisi</h2>
-            <span class="pill" id="liveBadge">Bagli</span>
+            <span class="pill" id="liveBadge">Hazir</span>
           </div>
           <div id="nowSpeaking" class="fmsg" style="border-color:#53fc18;margin-bottom:10px">Sessiz — mesaj bekleniyor</div>
           <div id="chatFeed" class="feed"></div>
@@ -846,7 +880,87 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       </div>
     </section>
 
-    <!-- PAGE 2: OVERLAY STUDIO -->
+    <!-- PAGE 2: KLIP & OBS -->
+    <section id="tab-clip" class="page">
+      <div class="gridEq">
+        <div class="card">
+          <h2>Klip Buffer &amp; Kayit</h2>
+          <div class="row">
+            <button class="btn primary" id="btnBufStart" onclick="apiAction({action:'clip_start'})">Buffer Baslat</button>
+            <button class="btn danger" id="btnBufStop" onclick="apiAction({action:'clip_stop'})">Buffer Durdur</button>
+            <button class="btn primary" onclick="apiAction({action:'clip_save'})">Anlik Klip Al</button>
+            <button class="btn" onclick="apiAction({action:'clip_calibrate'})">5sn Kalibre</button>
+          </div>
+          <div class="stats">
+            <div class="stat"><small>RAM</small><b id="clipRam">0.0 MB</b></div>
+            <div class="stat"><small>KARE</small><b id="clipFrames">0</b></div>
+            <div class="stat"><small>DURUM</small><b id="clipBufState">KAPALI</b></div>
+          </div>
+          <label>Mikrofon Seviyesi <span id="clipPeakTxt">0%</span></label>
+          <div class="meter"><div id="clipPeakBar"></div></div>
+          <div id="clipStatus" class="status" style="margin-top:6px"></div>
+          <label>Kayit Klasoru</label>
+          <input id="clipDir" type="text" placeholder="D:\Videolar\Klipler" onchange="pushPatch({clip_output_dir:this.value})" />
+          <label>Global Kisayol</label>
+          <select id="clipHotkey" onchange="pushPatch({clip_hotkey_vk:parseInt(this.value,10)})">
+            <option value="117">F6</option><option value="118">F7</option><option value="119">F8</option>
+            <option value="120">F9</option><option value="121">F10</option><option value="86">V</option><option value="66">B</option><option value="88">X</option>
+          </select>
+          <label>Tampon Suresi <span id="bufSecVal">30 sn</span></label>
+          <input id="clipBufSec" type="range" min="5" max="60" value="30" oninput="document.getElementById('bufSecVal').textContent=this.value+' sn'" onchange="pushPatch({clip_buffer_seconds:parseInt(this.value,10)})" />
+          <label>FPS <span id="fpsVal">15 fps</span></label>
+          <input id="clipFps" type="range" min="5" max="30" value="15" oninput="document.getElementById('fpsVal').textContent=this.value+' fps'" onchange="pushPatch({clip_fps:parseInt(this.value,10)})" />
+          <label>Cozunurluk Olcegi <span id="scaleVal">50%</span></label>
+          <input id="clipScale" type="range" min="25" max="100" value="50" oninput="document.getElementById('scaleVal').textContent=this.value+'%'" onchange="pushPatch({clip_scale_percent:parseInt(this.value,10)})" />
+          <label>JPEG Kalite <span id="jpgVal">70</span></label>
+          <input id="clipJpg" type="range" min="30" max="95" value="70" oninput="document.getElementById('jpgVal').textContent=this.value" onchange="pushPatch({clip_jpeg_quality:parseInt(this.value,10)})" />
+          <label class="chk"><input id="chkAutoBuf" type="checkbox" onchange="pushPatch({auto_buffer_on_live:this.checked})" /> Yayin aciksa buffer'i otomatik baslat</label>
+          <label class="chk"><input id="chkRecMic" type="checkbox" onchange="pushPatch({clip_record_mic:this.checked})" /> Mikrofon sesini (.wav) kaydet</label>
+          <label class="chk"><input id="chkRecSys" type="checkbox" onchange="pushPatch({clip_record_system:this.checked})" /> Oyun + Discord sesini (Loopback) kaydet</label>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <div class="card">
+            <h2>Otomatik Klip Tetikleyicileri</h2>
+            <label class="chk"><input id="chkChatClip" type="checkbox" onchange="pushPatch({clip_on_chat_command:this.checked})" /> Chate 'klip al' / '!klip' yazilinca klip al</label>
+            <label class="chk"><input id="chkSndClip" type="checkbox" onchange="pushPatch({clip_sound_enabled:this.checked})" /> Yuksek seste otomatik klip al</label>
+            <label>Ses Esigi <span id="sndThrVal">0.65</span></label>
+            <input id="clipSndThr" type="range" min="0.1" max="1.0" step="0.05" value="0.65" oninput="document.getElementById('sndThrVal').textContent=parseFloat(this.value).toFixed(2)" onchange="pushPatch({clip_sound_threshold:parseFloat(this.value)})" />
+            <label class="chk"><input id="chkLaughClip" type="checkbox" onchange="pushPatch({clip_laughter_enabled:this.checked})" /> Kahkaha algilayinca klip al</label>
+            <label>Kahkaha Hassasiyeti <span id="laughThrVal">0.22</span></label>
+            <input id="clipLaughThr" type="range" min="0.05" max="0.5" step="0.01" value="0.22" oninput="document.getElementById('laughThrVal').textContent=parseFloat(this.value).toFixed(2)" onchange="pushPatch({clip_laughter_threshold:parseFloat(this.value)})" />
+            <label class="chk"><input id="chkSysClip" type="checkbox" onchange="pushPatch({clip_system_audio_enabled:this.checked})" /> Sistem sesinde (Discord/Oyun) otomatik klip al</label>
+            <label>Sistem Ses Esigi <span id="sysThrVal">70%</span></label>
+            <input id="clipSysThr" type="range" min="0.1" max="1.0" step="0.05" value="0.7" oninput="document.getElementById('sysThrVal').textContent=Math.round(this.value*100)+'%'" onchange="pushPatch({clip_system_audio_threshold:parseFloat(this.value)})" />
+            <label>Klip Gecikmesi (Sonrasini yakala) <span id="clipDlyVal">10.0s</span></label>
+            <input id="clipDly" type="range" min="0" max="20" step="0.5" value="10" oninput="document.getElementById('clipDlyVal').textContent=parseFloat(this.value).toFixed(1)+'s'" onchange="pushPatch({clip_delay_secs:parseFloat(this.value)})" />
+            <label>Periyodik Klip (sn, 0=kapali) <span id="perVal">0 sn</span></label>
+            <input id="clipPer" type="range" min="0" max="300" step="10" value="0" oninput="document.getElementById('perVal').textContent=this.value+' sn'" onchange="pushPatch({clip_periodic_secs:parseInt(this.value,10)})" />
+          </div>
+          <div class="card">
+            <h2>OBS WebSocket &amp; Replay Buffer</h2>
+            <label class="chk"><input id="chkObsEn" type="checkbox" onchange="pushPatch({obs_ws_enabled:this.checked})" /> Klipleri dogrudan OBS Replay Buffer ile kaydet</label>
+            <div class="row">
+              <div style="width:110px"><label>Port</label><input id="obsPort" type="number" value="4455" onchange="pushPatch({obs_ws_port:parseInt(this.value,10)||4455})" /></div>
+              <div style="flex:1"><label>Sifre</label><input id="obsPass" type="password" placeholder="opsiyonel" onchange="pushPatch({obs_ws_password:this.value})" /></div>
+            </div>
+            <div class="row" style="margin-top:10px">
+              <button class="btn primary" onclick="apiAction({action:'obs_save_replay'})">Replay Kaydet</button>
+              <button class="btn" onclick="apiAction({action:'obs_start_replay'})">Replay Baslat</button>
+            </div>
+            <label>Sahne Adi</label>
+            <div class="row">
+              <input id="obsScene" type="text" placeholder="Oyun / Sohbet" style="flex:1" onchange="pushPatch({obs_scene_name:this.value})" />
+              <button class="btn primary" onclick="apiAction({action:'obs_set_scene',scene:document.getElementById('obsScene').value})">Gecis Yap</button>
+            </div>
+            <label class="chk"><input id="chkObsShorts" type="checkbox" onchange="pushPatch({obs_auto_shorts:this.checked})" /> Yeni OBS kliplerini otomatik 9:16 yap</label>
+            <label>OBS Replay Klasoru</label>
+            <input id="obsWatchDir" type="text" placeholder="D:\Videos" onchange="pushPatch({obs_watch_dir:this.value})" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 3: OVERLAY STUDIO -->
     <section id="tab-studio" class="page">
       <div class="grid2">
         <div class="card">
@@ -914,25 +1028,39 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       </div>
     </section>
 
-    <!-- PAGE 3: KLIP, OBS & SAYACLAR -->
-    <section id="tab-obs" class="page">
-      <div class="grid2">
+    <!-- PAGE 4: YAYIN, BOT & SISTEM -->
+    <section id="tab-mod" class="page">
+      <div class="gridEq">
         <div class="card">
-          <h2>OBS WebSocket Kontrol</h2>
+          <h2>Hizli Yayin Yonetimi (Kick API)</h2>
+          <label>Oyun / Kategori Degistir</label>
           <div class="row">
-            <button class="btn primary" onclick="apiAction({action:'obs_save_replay'})">Replay Kaydet</button>
-            <button class="btn" onclick="apiAction({action:'obs_start_replay'})">Replay Baslat</button>
+            <input id="modGame" type="text" placeholder="Minecraft" style="flex:1" />
+            <button class="btn primary" onclick="botCmd('/oyun ' + document.getElementById('modGame').value)">Degistir</button>
           </div>
-          <label>Sahne Adi</label>
+          <label>Yayin Basligi Degistir</label>
           <div class="row">
-            <input id="obsScene" type="text" placeholder="Oyun / Sohbet" style="flex:1" />
-            <button class="btn primary" onclick="apiAction({action:'obs_set_scene',scene:document.getElementById('obsScene').value})">Gecis Yap</button>
+            <input id="modTitle" type="text" placeholder="Minecraft oynuyoruz!" style="flex:1" />
+            <button class="btn primary" onclick="botCmd('/baslik ' + document.getElementById('modTitle').value)">Guncelle</button>
           </div>
+          <label style="margin-top:12px">Moderasyon</label>
+          <input id="modUser" type="text" placeholder="kullaniciadi" />
+          <div class="row" style="margin-top:8px">
+            <button class="btn danger" onclick="botCmd('/ban ' + document.getElementById('modUser').value)">Kalici Ban</button>
+            <button class="btn" onclick="botCmd('/timeout ' + document.getElementById('modUser').value + ' 5')">TO 5dk</button>
+            <button class="btn" onclick="botCmd('/unban ' + document.getElementById('modUser').value)">Ban Kaldir</button>
+          </div>
+          <label style="margin-top:12px">Kick Chat'e Mesaj Gonder</label>
+          <div class="row">
+            <input id="modChat" type="text" placeholder="Selam chat!" style="flex:1" />
+            <button class="btn primary" onclick="botCmd(document.getElementById('modChat').value);document.getElementById('modChat').value=''">Gonder</button>
+          </div>
+          <div id="modStatus" class="status" style="margin-top:8px"></div>
         </div>
         <div class="card">
           <h2>Hedef Cubugu &amp; Subathon Sayaci</h2>
           <label>Hedef Basligi</label>
-          <input id="goalTitle" type="text" value="TAKIPCI HEDEFI" />
+          <input id="goalTitle" type="text" value="TAKIPCI HEDEFI" onchange="pushPatch({goal_title:this.value})" />
           <div class="row" style="margin-top:8px">
             <input id="goalCur" type="number" value="0" style="width:90px" />
             <input id="goalTgt" type="number" value="100" style="width:90px" />
@@ -946,41 +1074,29 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <button class="btn" onclick="timerCmd({add_secs:300})">+5 dk</button>
             <button class="btn danger" onclick="timerCmd({remaining_secs:3600,running:false})">Sifirla</button>
           </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- PAGE 4: YAYIN & MODERASYON -->
-    <section id="tab-mod" class="page">
-      <div class="grid2">
-        <div class="card">
-          <h2>Hizli Yayin Yonetimi (Kick API)</h2>
-          <label>Oyun / Kategori Degistir</label>
-          <div class="row">
-            <input id="modGame" type="text" placeholder="Minecraft" style="flex:1" />
-            <button class="btn primary" onclick="botCmd('/oyun ' + document.getElementById('modGame').value)">Degistir</button>
-          </div>
-          <label>Yayin Basligi Degistir</label>
-          <div class="row">
-            <input id="modTitle" type="text" placeholder="Minecraft oynuyoruz!" style="flex:1" />
-            <button class="btn primary" onclick="botCmd('/baslik ' + document.getElementById('modTitle').value)">Guncelle</button>
-          </div>
-          <div id="modStatus" class="status" style="margin-top:8px"></div>
+          <h2 style="margin-top:16px">Buyume &amp; Soundboard</h2>
+          <label class="chk"><input id="chkHype" type="checkbox" onchange="pushPatch({hype_enabled:this.checked})" /> Hype dedektoru</label>
+          <label class="chk"><input id="chkGames" type="checkbox" onchange="pushPatch({minigames_enabled:this.checked})" /> Mini oyunlar (!zar, !anket)</label>
+          <label class="chk"><input id="chkSbChat" type="checkbox" onchange="pushPatch({soundboard_chat_enabled:this.checked})" /> Soundboard chat tetikleme (!ses)</label>
+          <label>Soundboard Klasoru</label>
+          <input id="sbDir" type="text" placeholder="D:\Sesler" onchange="pushPatch({soundboard_dir:this.value})" />
+          <label>Soundboard Ses <span id="sbVolVal">85%</span></label>
+          <input id="sbVol" type="range" min="0" max="1" step="0.05" value="0.85" oninput="document.getElementById('sbVolVal').textContent=Math.round(this.value*100)+'%'" onchange="pushPatch({soundboard_volume:parseFloat(this.value)})" />
         </div>
         <div class="card">
-          <h2>Moderasyon &amp; Chat Mesaji</h2>
-          <label>Kullanici Adi</label>
-          <input id="modUser" type="text" placeholder="kullaniciadi" />
-          <div class="row" style="margin-top:8px">
-            <button class="btn danger" onclick="botCmd('/ban ' + document.getElementById('modUser').value)">Kalici Ban</button>
-            <button class="btn" onclick="botCmd('/timeout ' + document.getElementById('modUser').value + ' 5')">TO 5dk</button>
-            <button class="btn" onclick="botCmd('/unban ' + document.getElementById('modUser').value)">Ban Kaldir</button>
-          </div>
-          <label style="margin-top:12px">Kick Chat'e Mesaj Gonder</label>
-          <div class="row">
-            <input id="modChat" type="text" placeholder="Selam chat!" style="flex:1" />
-            <button class="btn primary" onclick="botCmd(document.getElementById('modChat').value);document.getElementById('modChat').value=''">Gonder</button>
-          </div>
+          <h2>Kick OAuth &amp; Bot Ayarlari</h2>
+          <label>Broadcaster ID</label>
+          <input id="botBid" type="text" placeholder="31973038" onchange="pushPatch({chat_bot_broadcaster_id:this.value})" />
+          <label>Client ID</label>
+          <input id="botCid" type="text" onchange="pushPatch({chat_bot_client_id:this.value})" />
+          <label>Client Secret</label>
+          <input id="botCsec" type="password" onchange="pushPatch({chat_bot_client_secret:this.value})" />
+          <label class="chk"><input id="chkBotEn" type="checkbox" onchange="pushPatch({chat_bot_enabled:this.checked})" /> Chat yanit botu aktif</label>
+          <label class="chk"><input id="chkBotClip" type="checkbox" onchange="pushPatch({chat_bot_reply_clips:this.checked})" /> Klip alinca chate yaz</label>
+          <label class="chk"><input id="chkBotPoll" type="checkbox" onchange="pushPatch({chat_bot_reply_polls:this.checked})" /> Anket acinca chate yaz</label>
+          <h2 style="margin-top:16px">Sistem</h2>
+          <label class="chk"><input id="chkTray" type="checkbox" onchange="pushPatch({minimize_to_tray:this.checked})" /> Sistem tepsisinde calis</label>
+          <label class="chk"><input id="chkAutostart" type="checkbox" onchange="apiAction({action:'set_autostart',muted:this.checked})" /> Windows acilisinda otomatik baslat</label>
         </div>
       </div>
     </section>
@@ -1000,6 +1116,9 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+  }
+  function pushPatch(settings) {
+    return apiAction({ action: "update_settings", settings });
   }
   function doConnect() {
     const ch = document.getElementById("chSlug").value.trim();
@@ -1032,26 +1151,113 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       ducking_enabled: document.getElementById("chkDuck").checked,
     });
   }
+  function syncPerms() {
+    pushPatch({
+      tts_perms: {
+        broadcaster: document.getElementById("pBroad").checked,
+        moderator: document.getElementById("pMod").checked,
+        vip: document.getElementById("pVip").checked,
+        subscriber: document.getElementById("pSub").checked,
+        follower: document.getElementById("pFol").checked,
+        everyone: document.getElementById("pAll").checked,
+      },
+    });
+  }
   function botCmd(cmd) {
     if (!cmd.trim()) return;
     apiAction({ action: "bot_action", text: cmd.trim() });
     document.getElementById("modStatus").textContent = "Gonderildi: " + cmd.trim();
   }
 
-  // Hydrate initial state
-  fetch("/api/app").then((r) => r.json()).then((a) => {
-    if (a.channel) document.getElementById("chSlug").value = a.channel;
-    if (a.chatroom_id) document.getElementById("chRoom").value = String(a.chatroom_id);
-    if (typeof a.tts_volume === "number") { document.getElementById("ttsVol").value = a.tts_volume; document.getElementById("volVal").textContent = Math.round(a.tts_volume * 100) + "%"; }
-    if (typeof a.speed === "number") { document.getElementById("ttsSpd").value = a.speed; document.getElementById("spdVal").textContent = a.speed.toFixed(2) + "x"; }
-    if (typeof a.delay_seconds === "number") { document.getElementById("ttsDly").value = a.delay_seconds; document.getElementById("dlyVal").textContent = a.delay_seconds.toFixed(1) + "s"; }
-    document.getElementById("chkUser").checked = !!a.read_username;
-    document.getElementById("chkGreet").checked = !!a.greeter_enabled;
-    document.getElementById("chkDuck").checked = !!a.ducking_enabled;
-    muted = !!a.muted;
-    document.getElementById("muteBtn").textContent = muted ? "TTS Ac" : "TTS Sustur";
-    document.getElementById("navOauth").textContent = a.has_oauth ? "Kick OAuth: Bagli" : "Kick OAuth: Giris Yok";
-  }).catch(() => {});
+  let hydrated = false;
+  function pollApp() {
+    fetch("/api/app").then((r) => r.json()).then((a) => {
+      const ex = a.extra || {};
+      // Always refresh live telemetry
+      document.getElementById("navOauth").textContent = a.has_oauth ? "OAuth: Bagli" : "OAuth: Giris Yok";
+      document.getElementById("navLive").textContent = ex.stream_is_live ? "Yayin: CANLI" : "Yayin: Kapali";
+      document.getElementById("navBuf").textContent = ex.clip_buffering ? "Buffer: KAYITTA" : "Buffer: Kapali";
+      document.getElementById("liveBadge").textContent = a.chatroom_id ? `#${a.chatroom_id}` : "Bekliyor";
+      document.getElementById("clipRam").textContent = (ex.clip_ram_mb || 0).toFixed(1) + " MB";
+      document.getElementById("clipFrames").textContent = String(ex.clip_frames || 0);
+      document.getElementById("clipBufState").textContent = ex.clip_buffering ? "KAYITTA" : "KAPALI";
+      const pk = Math.min(100, Math.round((ex.clip_mic_peak || 0) * 100));
+      document.getElementById("clipPeakTxt").textContent = pk + "%";
+      document.getElementById("clipPeakBar").style.width = pk + "%";
+      if (ex.clip_status) document.getElementById("clipStatus").textContent = ex.clip_status;
+
+      if (hydrated) return;
+      hydrated = true;
+      if (a.channel) document.getElementById("chSlug").value = a.channel;
+      if (a.chatroom_id) document.getElementById("chRoom").value = String(a.chatroom_id);
+      if (typeof a.tts_volume === "number") { document.getElementById("ttsVol").value = a.tts_volume; document.getElementById("volVal").textContent = Math.round(a.tts_volume * 100) + "%"; }
+      if (typeof a.speed === "number") { document.getElementById("ttsSpd").value = a.speed; document.getElementById("spdVal").textContent = a.speed.toFixed(2) + "x"; }
+      if (typeof a.delay_seconds === "number") { document.getElementById("ttsDly").value = a.delay_seconds; document.getElementById("dlyVal").textContent = a.delay_seconds.toFixed(1) + "s"; }
+      document.getElementById("chkUser").checked = !!a.read_username;
+      document.getElementById("chkGreet").checked = !!a.greeter_enabled;
+      document.getElementById("chkDuck").checked = !!a.ducking_enabled;
+      muted = !!a.muted;
+      document.getElementById("muteBtn").textContent = muted ? "TTS Ac" : "TTS Sustur";
+
+      if (typeof ex.vip_speed_mult === "number") { document.getElementById("vipSpd").value = ex.vip_speed_mult; document.getElementById("vipVal").textContent = ex.vip_speed_mult.toFixed(2) + "x"; }
+      if (typeof ex.ducking_level === "number") { document.getElementById("duckLvl").value = ex.ducking_level; document.getElementById("duckLvlVal").textContent = Math.round(ex.ducking_level * 100) + "%"; }
+      document.getElementById("chkAlerts").checked = ex.alerts_enabled !== false;
+      if (ex.tts_perms) {
+        document.getElementById("pBroad").checked = !!ex.tts_perms.broadcaster;
+        document.getElementById("pMod").checked = !!ex.tts_perms.moderator;
+        document.getElementById("pVip").checked = !!ex.tts_perms.vip;
+        document.getElementById("pSub").checked = !!ex.tts_perms.subscriber;
+        document.getElementById("pFol").checked = !!ex.tts_perms.follower;
+        document.getElementById("pAll").checked = !!ex.tts_perms.everyone;
+      }
+      if (ex.banned_words) document.getElementById("bannedWords").value = ex.banned_words;
+      if (ex.blacklist_users) document.getElementById("blacklistUsers").value = ex.blacklist_users;
+
+      if (ex.clip_output_dir) document.getElementById("clipDir").value = ex.clip_output_dir;
+      if (ex.clip_hotkey_vk) document.getElementById("clipHotkey").value = String(ex.clip_hotkey_vk);
+      if (ex.clip_buffer_seconds) { document.getElementById("clipBufSec").value = ex.clip_buffer_seconds; document.getElementById("bufSecVal").textContent = ex.clip_buffer_seconds + " sn"; }
+      if (ex.clip_fps) { document.getElementById("clipFps").value = ex.clip_fps; document.getElementById("fpsVal").textContent = ex.clip_fps + " fps"; }
+      if (ex.clip_scale_percent) { document.getElementById("clipScale").value = ex.clip_scale_percent; document.getElementById("scaleVal").textContent = ex.clip_scale_percent + "%"; }
+      if (ex.clip_jpeg_quality) { document.getElementById("clipJpg").value = ex.clip_jpeg_quality; document.getElementById("jpgVal").textContent = ex.clip_jpeg_quality; }
+      document.getElementById("chkAutoBuf").checked = !!ex.auto_buffer_on_live;
+      document.getElementById("chkRecMic").checked = !!ex.clip_record_mic;
+      document.getElementById("chkRecSys").checked = !!ex.clip_record_system;
+      document.getElementById("chkChatClip").checked = !!ex.clip_on_chat_command;
+      document.getElementById("chkSndClip").checked = !!ex.clip_sound_enabled;
+      if (typeof ex.clip_sound_threshold === "number") { document.getElementById("clipSndThr").value = ex.clip_sound_threshold; document.getElementById("sndThrVal").textContent = ex.clip_sound_threshold.toFixed(2); }
+      document.getElementById("chkLaughClip").checked = !!ex.clip_laughter_enabled;
+      if (typeof ex.clip_laughter_threshold === "number") { document.getElementById("clipLaughThr").value = ex.clip_laughter_threshold; document.getElementById("laughThrVal").textContent = ex.clip_laughter_threshold.toFixed(2); }
+      document.getElementById("chkSysClip").checked = !!ex.clip_system_audio_enabled;
+      if (typeof ex.clip_system_audio_threshold === "number") { document.getElementById("clipSysThr").value = ex.clip_system_audio_threshold; document.getElementById("sysThrVal").textContent = Math.round(ex.clip_system_audio_threshold * 100) + "%"; }
+      if (typeof ex.clip_delay_secs === "number") { document.getElementById("clipDly").value = ex.clip_delay_secs; document.getElementById("clipDlyVal").textContent = ex.clip_delay_secs.toFixed(1) + "s"; }
+      if (typeof ex.clip_periodic_secs === "number") { document.getElementById("clipPer").value = ex.clip_periodic_secs; document.getElementById("perVal").textContent = ex.clip_periodic_secs + " sn"; }
+
+      document.getElementById("chkObsEn").checked = !!ex.obs_ws_enabled;
+      if (ex.obs_ws_port) document.getElementById("obsPort").value = ex.obs_ws_port;
+      if (ex.obs_scene_name) document.getElementById("obsScene").value = ex.obs_scene_name;
+      document.getElementById("chkObsShorts").checked = !!ex.obs_auto_shorts;
+      if (ex.obs_watch_dir) document.getElementById("obsWatchDir").value = ex.obs_watch_dir;
+
+      if (ex.goal_title) document.getElementById("goalTitle").value = ex.goal_title;
+      if (typeof ex.goal_current === "number") document.getElementById("goalCur").value = ex.goal_current;
+      if (typeof ex.goal_target === "number") document.getElementById("goalTgt").value = ex.goal_target;
+      document.getElementById("chkHype").checked = !!ex.hype_enabled;
+      document.getElementById("chkGames").checked = !!ex.minigames_enabled;
+      document.getElementById("chkSbChat").checked = !!ex.soundboard_chat_enabled;
+      if (ex.soundboard_dir) document.getElementById("sbDir").value = ex.soundboard_dir;
+      if (typeof ex.soundboard_volume === "number") { document.getElementById("sbVol").value = ex.soundboard_volume; document.getElementById("sbVolVal").textContent = Math.round(ex.soundboard_volume * 100) + "%"; }
+
+      if (ex.chat_bot_broadcaster_id) document.getElementById("botBid").value = ex.chat_bot_broadcaster_id;
+      if (ex.chat_bot_client_id) document.getElementById("botCid").value = ex.chat_bot_client_id;
+      document.getElementById("chkBotEn").checked = !!ex.chat_bot_enabled;
+      document.getElementById("chkBotClip").checked = !!ex.chat_bot_reply_clips;
+      document.getElementById("chkBotPoll").checked = !!ex.chat_bot_reply_polls;
+      document.getElementById("chkTray").checked = !!ex.minimize_to_tray;
+      document.getElementById("chkAutostart").checked = !!ex.windows_autostart;
+    }).catch(() => {});
+  }
+  pollApp();
+  setInterval(pollApp, 1000);
 
   // Live SSE feed for Dashboard
   function connectDash() {
