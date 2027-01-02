@@ -849,6 +849,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <style>
   :root {
+    color-scheme: light;
     --bg-canvas: #F8F7F4;
     --bg-surface: #FFFFFF;
     --bg-subtle: #EFECE6;
@@ -875,6 +876,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     --radius-pill: 999px;
   }
   [data-theme="dark"] {
+    color-scheme: dark;
     --bg-canvas: #0E0E0D;
     --bg-surface: #171715;
     --bg-subtle: #20201D;
@@ -1034,7 +1036,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     background: var(--bg-surface);
   }
   input[type=color] { padding: 3px; height: 36px; cursor: pointer; }
-  input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  input[type=range] { width: 100%; margin: 2px 0; accent-color: var(--accent); cursor: pointer; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   button.btn {
     background: var(--bg-subtle);
@@ -1063,10 +1065,10 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     font-size: 12.5px; color: var(--text-secondary);
     margin: 7px 0; cursor: pointer;
   }
-  .chk input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+  .chk input { accent-color: var(--accent); width: 15px; height: 15px; flex-shrink: 0; cursor: pointer; }
   .chks { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0; }
   .chks label { margin: 0; gap: 5px; align-items: center; font-size: 12px; cursor: pointer; }
-  .chks input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+  .chks input { accent-color: var(--accent); width: 15px; height: 15px; flex-shrink: 0; cursor: pointer; }
   .feed { display: flex; flex-direction: column; gap: 8px; max-height: 540px; overflow-y: auto; }
   .fmsg {
     background: var(--bg-subtle);
