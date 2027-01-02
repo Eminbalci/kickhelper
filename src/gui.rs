@@ -702,6 +702,22 @@ fn set_windows_autostart(enabled: bool) {
     }
 }
 
+fn open_web_dashboard(port: u16) {
+    let url = format!("http://127.0.0.1:{port}/dashboard");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", &url])
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+    }
+}
+
 fn build_tray_icon() -> (
     Option<tray_icon::TrayIcon>,
     Option<tray_icon::menu::MenuId>,
@@ -727,7 +743,7 @@ fn build_tray_icon() -> (
         return (None, None, None, None);
     };
     let menu = Menu::new();
-    let show_item = MenuItem::new("Goster", true, None);
+    let show_item = MenuItem::new("Web Dashboard Ac", true, None);
     let mute_item = MenuItem::new("TTS Sustur / Ac", true, None);
     let quit_item = MenuItem::new("Cikis", true, None);
     let _ = menu.append(&show_item);
@@ -1023,6 +1039,11 @@ impl KickTtsApp {
             });
         }
         let _ = cmd_tx.send(BackendCmd::StartOverlay(saved.overlay_port));
+        let launch_port = saved.overlay_port;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(350));
+            open_web_dashboard(launch_port);
+        });
 
         let clip_cfg = ClipRecorderConfig {
             buffer_seconds: saved.clip_buffer_seconds.clamp(5, 60),
@@ -2062,12 +2083,10 @@ impl eframe::App for KickTtsApp {
         self.drain_ui_events();
         let ctx = ui.ctx().clone();
 
-        // System tray menu & click events
+        // System tray menu & click events (web-only mode: always open browser dashboard)
         while let Ok(ev) = tray_icon::menu::MenuEvent::receiver().try_recv() {
             if self.tray_show_id.as_ref() == Some(&ev.id) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                open_web_dashboard(self.overlay_port);
             } else if self.tray_mute_id.as_ref() == Some(&ev.id) {
                 self.muted = !self.muted;
                 self.sync_settings();
@@ -2085,9 +2104,7 @@ impl eframe::App for KickTtsApp {
                     ..
                 }
             ) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                open_web_dashboard(self.overlay_port);
             }
         }
 
@@ -6923,7 +6940,8 @@ pub fn run_gui(cfg: AppConfig) -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("KickHelper")
             .with_inner_size([1120.0, 760.0])
-            .with_min_inner_size([860.0, 520.0]),
+            .with_min_inner_size([860.0, 520.0])
+            .with_visible(false),
         ..Default::default()
     };
 
