@@ -1099,6 +1099,34 @@ const STUDIO_HTML: &str = r##"<!doctype html>
         </div>
         <div class="card">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
+            <h2 style="margin:0">Revolut Bagis (Mail / Webhook)</h2>
+            <span class="pill" id="revBadge">Kapali</span>
+          </div>
+          <label class="chk"><input id="chkRevEn" type="checkbox" /> Otomatik mail kontrolu aktif (IMAP)</label>
+          <div class="row">
+            <div style="flex:1"><label>IMAP Sunucu</label><input id="revHost" type="text" value="imap.gmail.com" /></div>
+            <div style="width:90px"><label>Port</label><input id="revPort" type="number" value="993" /></div>
+          </div>
+          <label>E-posta</label>
+          <input id="revEmail" type="text" placeholder="mail@gmail.com" />
+          <label>Uygulama Sifresi</label>
+          <input id="revPass" type="password" placeholder="Gmail 16 haneli uygulama sifresi" />
+          <div class="row">
+            <div style="flex:1"><label>Gonderen Filtresi</label><input id="revFilter" type="text" value="revolut" /></div>
+            <div style="width:110px"><label>Aralik (sn)</label><input id="revPoll" type="number" value="25" min="10" max="300" /></div>
+          </div>
+          <label class="chk"><input id="chkRevTts" type="checkbox" checked /> Bagis gelince TTS ile oku</label>
+          <label>TTS Sablonu</label>
+          <input id="revTpl" type="text" value="{sender} {amount} gonderdi! Tesekkurler!" />
+          <div class="row" style="margin-top:8px">
+            <button class="btn primary" onclick="saveRevolut()">Kaydet &amp; Baslat</button>
+            <button class="btn" onclick="testDonation()">Test Bagis</button>
+          </div>
+          <div id="revStatus" class="status" style="margin-top:6px"></div>
+          <div style="font-size:11px;color:#8e9ba6;margin-top:4px">Webhook: POST http://127.0.0.1:8790/api/donation</div>
+        </div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px">
             <h2 style="margin:0">Kick OAuth &amp; Bot Ayarlari</h2>
             <span class="pill" id="oauthCardBadge">Yukleniyor...</span>
           </div>
@@ -1199,6 +1227,29 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     });
     document.getElementById("costreamStatus").textContent = enabled ? "Baglaniyor: " + (channels || "-") : "Ortak yayin kapatildi";
   }
+  function saveRevolut() {
+    const cfg = {
+      enabled: document.getElementById("chkRevEn").checked,
+      imap_host: document.getElementById("revHost").value.trim() || "imap.gmail.com",
+      imap_port: parseInt(document.getElementById("revPort").value, 10) || 993,
+      email: document.getElementById("revEmail").value.trim(),
+      password: document.getElementById("revPass").value,
+      sender_filter: document.getElementById("revFilter").value.trim() || "revolut",
+      poll_secs: parseInt(document.getElementById("revPoll").value, 10) || 25,
+      announce_tts: document.getElementById("chkRevTts").checked,
+      tts_template: document.getElementById("revTpl").value.trim(),
+    };
+    apiAction({ action: "revolut_sync", settings: cfg });
+    document.getElementById("revStatus").textContent = cfg.enabled ? "Kaydedildi, mail kontrolu basliyor..." : "Kaydedildi (kapali)";
+  }
+  function testDonation() {
+    fetch("/api/donation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sender: "TestBagisci", amount: "€10.00", message: "Yayin harika!" }),
+    });
+    document.getElementById("revStatus").textContent = "Test bagis gonderildi.";
+  }
 
   let hydrated = false;
   function pollApp() {
@@ -1216,6 +1267,10 @@ const STUDIO_HTML: &str = r##"<!doctype html>
         const cnt = (ex.costream_channels || "").split(/[,;\n]/).map((s) => s.trim()).filter(Boolean).length;
         cb.textContent = ex.costream_enabled && cnt > 0 ? `Aktif (${cnt})` : "Kapali";
       }
+      const rb = document.getElementById("revBadge");
+      if (rb) rb.textContent = ex.revolut_enabled ? "Aktif" : "Kapali";
+      if (ex.revolut_status) document.getElementById("revStatus").textContent = ex.revolut_status;
+      if (ex.revolut_has_password) document.getElementById("revPass").placeholder = "Kayitli (gizli)";
       document.getElementById("liveBadge").textContent = a.chatroom_id ? `#${a.chatroom_id}` : "Bekliyor";
       document.getElementById("clipRam").textContent = (ex.clip_ram_mb || 0).toFixed(1) + " MB";
       document.getElementById("clipFrames").textContent = String(ex.clip_frames || 0);
@@ -1296,6 +1351,14 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       document.getElementById("chkBotPoll").checked = !!ex.chat_bot_reply_polls;
       document.getElementById("chkTray").checked = !!ex.minimize_to_tray;
       document.getElementById("chkAutostart").checked = !!ex.windows_autostart;
+      document.getElementById("chkRevEn").checked = !!ex.revolut_enabled;
+      if (ex.revolut_imap_host) document.getElementById("revHost").value = ex.revolut_imap_host;
+      if (ex.revolut_imap_port) document.getElementById("revPort").value = ex.revolut_imap_port;
+      if (ex.revolut_email) document.getElementById("revEmail").value = ex.revolut_email;
+      if (ex.revolut_sender_filter) document.getElementById("revFilter").value = ex.revolut_sender_filter;
+      if (ex.revolut_poll_secs) document.getElementById("revPoll").value = ex.revolut_poll_secs;
+      document.getElementById("chkRevTts").checked = ex.revolut_announce_tts !== false;
+      if (ex.revolut_tts_template) document.getElementById("revTpl").value = ex.revolut_tts_template;
     }).catch(() => {});
   }
   pollApp();
@@ -1538,6 +1601,38 @@ pub async fn run_overlay_server(
                             s.timer.clone()
                         };
                         let _ = tx.send(OverlayEvent::timer_state(timer_copy));
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+                    } else if method == "POST" && path == "/api/donation" {
+                        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+                        let sender = v.get("sender").and_then(serde_json::Value::as_str).unwrap_or("Bir izleyici").trim().to_string();
+                        let amount = v.get("amount").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
+                        let message = v.get("message").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
+                        let display = if message.is_empty() {
+                            format!("{sender} {amount} bagis gonderdi!")
+                        } else {
+                            format!("{sender} ({amount}): {message}")
+                        };
+                        {
+                            let mut s = snap.lock().unwrap();
+                            s.latest.gifter = format!("{sender} ({amount})");
+                            let _ = tx.send(OverlayEvent::latest_state(s.latest.clone()));
+                        }
+                        let _ = tx.send(OverlayEvent::new("alert", display.clone()));
+                        let _ = action_tx.send(WebAction {
+                            action: "donation_tts".to_string(),
+                            text: display,
+                            channel: String::new(),
+                            chatroom_id: None,
+                            scene: String::new(),
+                            muted: None,
+                            speed: None,
+                            tts_volume: None,
+                            delay_seconds: None,
+                            read_username: None,
+                            greeter_enabled: None,
+                            ducking_enabled: None,
+                            settings: serde_json::Value::Null,
+                        });
                         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
                     } else if method == "POST" && path == "/api/test" {
                         let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
