@@ -32,7 +32,7 @@ use crate::kick_bot::{
     parse_broadcaster_id, refresh_kick_token, run_kick_oauth_login, send_kick_chat_message,
 };
 use crate::obs_ws::{send_obs_request, send_obs_request_with_data};
-use crate::overlay::{OverlayEvent, OverlayGoal, OverlayPoll, run_overlay_server};
+use crate::overlay::{OverlayEvent, OverlayGoal, OverlayPoll, OverlayStyle, run_overlay_server};
 use crate::shorts_export::{
     ShortLayout, export_vertical_short, export_vertical_short_with_options, write_clip_sidecar,
 };
@@ -365,6 +365,7 @@ struct SavedSession {
     soundboard_chat_enabled: bool,
     soundboard_perms: RolePermissions,
     overlay_port: u16,
+    overlay_style: OverlayStyle,
     mute_hotkey_vk: u16,
     skip_hotkey_vk: u16,
 }
@@ -460,6 +461,7 @@ impl Default for SavedSession {
             soundboard_chat_enabled: true,
             soundboard_perms: RolePermissions::default(),
             overlay_port: 8790,
+            overlay_style: OverlayStyle::default(),
             mute_hotkey_vk: 0x78, // F9
             skip_hotkey_vk: 0x79, // F10
         }
@@ -787,6 +789,7 @@ struct KickTtsApp {
 
     // Growth features state
     overlay_port: u16,
+    overlay_style: OverlayStyle,
     mute_hotkey_vk: u16,
     skip_hotkey_vk: u16,
     overlay_running: bool,
@@ -1083,6 +1086,7 @@ impl KickTtsApp {
             last_chat_clip: None,
             pending_clips: Vec::new(),
             overlay_port: saved.overlay_port,
+            overlay_style: saved.overlay_style,
             mute_hotkey_vk: saved.mute_hotkey_vk,
             skip_hotkey_vk: saved.skip_hotkey_vk,
             overlay_running: false,
@@ -1268,6 +1272,7 @@ impl KickTtsApp {
             soundboard_chat_enabled: self.soundboard_chat_enabled,
             soundboard_perms: self.soundboard_perms,
             overlay_port: self.overlay_port,
+            overlay_style: self.overlay_style.clone(),
             mute_hotkey_vk: self.mute_hotkey_vk,
             skip_hotkey_vk: self.skip_hotkey_vk,
         }
@@ -1359,6 +1364,7 @@ impl KickTtsApp {
         self.soundboard_chat_enabled = s.soundboard_chat_enabled;
         self.soundboard_perms = s.soundboard_perms;
         self.overlay_port = s.overlay_port;
+        self.overlay_style = s.overlay_style;
         self.mute_hotkey_vk = s.mute_hotkey_vk;
         self.skip_hotkey_vk = s.skip_hotkey_vk;
 
@@ -1412,6 +1418,14 @@ impl KickTtsApp {
         s.oauth_client_id = self.chat_bot_client_id.trim().to_string();
         s.oauth_client_secret = self.chat_bot_client_secret.trim().to_string();
         s.oauth_refresh_token = self.chat_bot_refresh_token.trim().to_string();
+    }
+
+    fn push_style_overlay(&self) {
+        let _ = self
+            .cmd_tx
+            .send(BackendCmd::OverlayAlert(OverlayEvent::style_state(
+                self.overlay_style.clone(),
+            )));
     }
 
     fn push_goal_overlay(&self) {
@@ -3605,18 +3619,108 @@ impl KickTtsApp {
         card_frame().show(ui, |ui| {
             section_title(ui, "OBS CANLI OVERLAY");
             let base = format!("http://127.0.0.1:{}", self.overlay_port);
-            ui.label(
-                RichText::new(format!("Tumu: {base}"))
-                    .size(11.5)
-                    .color(ACCENT),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "Ayri kaynaklar:\n• TTS: {base}/tts\n• Bildirim: {base}/alert\n• Anket: {base}/poll\n• Hedef: {base}/goal"
-                ))
-                .size(11.0)
-                .color(MUTED),
-            );
+            for (lbl, url) in [
+                ("Tumu", base.clone()),
+                ("TTS", format!("{base}/tts")),
+                ("Bildirim", format!("{base}/alert")),
+                ("Anket", format!("{base}/poll")),
+                ("Hedef", format!("{base}/goal")),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{lbl}:")).strong().size(11.0).color(ACCENT));
+                    ui.label(RichText::new(&url).size(10.5).color(MUTED));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Kopyala").clicked() {
+                            ui.ctx().copy_text(url);
+                        }
+                    });
+                });
+            }
+            ui.add_space(6.0);
+            let mut style_chg = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Renk").size(11.5).color(MUTED));
+                for (name, hex) in [
+                    ("Yesil", "#53fc18"),
+                    ("Mor", "#a855f7"),
+                    ("Mavi", "#38bdf8"),
+                    ("Turuncu", "#fb923c"),
+                    ("Kirmizi", "#f43f5e"),
+                ] {
+                    if ui
+                        .selectable_label(self.overlay_style.accent == hex, name)
+                        .clicked()
+                    {
+                        self.overlay_style.accent = hex.to_string();
+                        style_chg = true;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Konum").size(11.5).color(MUTED));
+                egui::ComboBox::from_id_salt("overlay_pos_combo")
+                    .selected_text(match self.overlay_style.position.as_str() {
+                        "bottom-right" => "Sag Alt",
+                        "top-left" => "Sol Ust",
+                        "top-right" => "Sag Ust",
+                        "center" => "Orta",
+                        _ => "Sol Alt",
+                    })
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for (val, lbl) in [
+                            ("bottom-left", "Sol Alt"),
+                            ("bottom-right", "Sag Alt"),
+                            ("top-left", "Sol Ust"),
+                            ("top-right", "Sag Ust"),
+                            ("center", "Orta"),
+                        ] {
+                            if ui
+                                .selectable_value(
+                                    &mut self.overlay_style.position,
+                                    val.to_string(),
+                                    lbl,
+                                )
+                                .changed()
+                            {
+                                style_chg = true;
+                            }
+                        }
+                    });
+            });
+            if labeled_slider(
+                ui,
+                "Arka Plan Opaklik",
+                format!("{:.0}%", self.overlay_style.bg_opacity * 100.0),
+                &mut self.overlay_style.bg_opacity,
+                0.0..=1.0,
+                Some(0.05),
+            ) {
+                style_chg = true;
+            }
+            if labeled_slider_u32(
+                ui,
+                "Yazi Boyutu",
+                format!("{} px", self.overlay_style.font_size),
+                &mut self.overlay_style.font_size,
+                12..=34,
+            ) {
+                style_chg = true;
+            }
+            if labeled_slider_u32(
+                ui,
+                "Kose Yuvarlaklik",
+                format!("{} px", self.overlay_style.radius),
+                &mut self.overlay_style.radius,
+                0..=28,
+            ) {
+                style_chg = true;
+            }
+            if style_chg {
+                self.push_style_overlay();
+                self.persist_session();
+            }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let half_w = (ui.available_width() - 8.0) * 0.5;
@@ -3627,6 +3731,7 @@ impl KickTtsApp {
                 } else if primary_button(ui, "Overlay Baslat", half_w).clicked() {
                     let _ = self.cmd_tx.send(BackendCmd::StartOverlay(self.overlay_port));
                     self.push_goal_overlay();
+                    self.push_style_overlay();
                 }
                 if secondary_button(ui, "Test Bildirim", half_w).clicked() {
                     let _ = self.cmd_tx.send(BackendCmd::OverlayAlert(OverlayEvent::new(

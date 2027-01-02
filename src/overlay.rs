@@ -5,7 +5,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch};
 use tracing::{info, warn};
 
-const OVERLAY_HTML: &str = r#"<!doctype html>
+const OVERLAY_HTML: &str = r##"<!doctype html>
 <html lang="tr">
 <head>
 <meta charset="utf-8" />
@@ -49,12 +49,45 @@ const OVERLAY_HTML: &str = r#"<!doctype html>
     <div id="ttsCard" class="card"><div class="label">CANLI TTS</div><div class="text" id="ttsText"></div></div>
   </div>
 <script>
+  const ONLY = window.location.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
+  const ALLOW = (name) => !ONLY || ONLY === name;
   let alertTimer = null;
   let pollHideTimer = null;
   let pollTick = null;
   let pollRemaining = null;
 
+  function applyStyle(s) {
+    if (!s) return;
+    const accent = s.accent || "#53fc18";
+    const bgAlpha = typeof s.bg_opacity === "number" ? Math.max(0, Math.min(1, s.bg_opacity)) : 0.90;
+    const fontSize = typeof s.font_size === "number" ? Math.max(12, Math.min(36, s.font_size)) : 19;
+    const radius = typeof s.radius === "number" ? Math.max(0, Math.min(28, s.radius)) : 14;
+    const hud = document.querySelector(".hud");
+    if (hud) {
+      hud.style.left = "auto"; hud.style.right = "auto"; hud.style.top = "auto"; hud.style.bottom = "auto";
+      hud.style.transform = "none";
+      const pos = s.position || "bottom-left";
+      if (pos === "bottom-left") { hud.style.left = "24px"; hud.style.bottom = "24px"; }
+      else if (pos === "bottom-right") { hud.style.right = "24px"; hud.style.bottom = "24px"; }
+      else if (pos === "top-left") { hud.style.left = "24px"; hud.style.top = "24px"; }
+      else if (pos === "top-right") { hud.style.right = "24px"; hud.style.top = "24px"; }
+      else if (pos === "center") { hud.style.left = "50%"; hud.style.top = "50%"; hud.style.transform = "translate(-50%, -50%)"; }
+    }
+    document.querySelectorAll(".card").forEach((c) => {
+      c.style.background = `rgba(12, 16, 18, ${bgAlpha.toFixed(2)})`;
+      c.style.borderRadius = `${radius}px`;
+      if (!c.classList.contains("alert")) c.style.borderColor = accent;
+    });
+    document.querySelectorAll(".text").forEach((el) => { el.style.fontSize = `${fontSize}px`; });
+    document.querySelectorAll(".card:not(.alert) .label").forEach((el) => { el.style.color = accent; });
+    const fill = document.getElementById("goalFill");
+    if (fill) fill.style.background = accent;
+    const timer = document.getElementById("pollTimer");
+    if (timer) timer.style.background = accent;
+  }
+
   function showAlert(label, text) {
+    if (!ALLOW("alert")) return;
     document.getElementById("alertLabel").textContent = label;
     document.getElementById("alertText").textContent = text;
     const c = document.getElementById("alertCard");
@@ -71,6 +104,7 @@ const OVERLAY_HTML: &str = r#"<!doctype html>
   }
 
   function renderPoll(p) {
+    if (!ALLOW("poll")) return;
     const card = document.getElementById("pollCard");
     const label = document.getElementById("pollLabel");
     clearTimeout(pollHideTimer);
@@ -120,6 +154,7 @@ const OVERLAY_HTML: &str = r#"<!doctype html>
   }
 
   function renderGoal(g) {
+    if (!ALLOW("goal")) return;
     const card = document.getElementById("goalCard");
     if (!g || !g.visible) { card.classList.remove("show"); return; }
     const target = Math.max(1, g.target || 1);
@@ -138,8 +173,10 @@ const OVERLAY_HTML: &str = r#"<!doctype html>
         const e = JSON.parse(ev.data);
         const ttsCard = document.getElementById("ttsCard");
         if (e.kind === "tts") {
-          document.getElementById("ttsText").textContent = e.text;
-          ttsCard.classList.add("show");
+          if (ALLOW("tts")) {
+            document.getElementById("ttsText").textContent = e.text;
+            ttsCard.classList.add("show");
+          }
         } else if (e.kind === "idle") {
           ttsCard.classList.remove("show");
         } else if (e.kind === "clip") {
@@ -148,6 +185,8 @@ const OVERLAY_HTML: &str = r#"<!doctype html>
           renderPoll(e.poll);
         } else if (e.kind === "goal_state") {
           renderGoal(e.goal);
+        } else if (e.kind === "style") {
+          applyStyle(e.style);
         } else if (e.kind === "poll") {
           showAlert("ANKET", e.text);
         } else if (e.kind === "alert") {
@@ -161,7 +200,7 @@ const OVERLAY_HTML: &str = r#"<!doctype html>
 </script>
 </body>
 </html>
-"#;
+"##;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct OverlayPoll {
@@ -180,6 +219,29 @@ pub struct OverlayGoal {
     pub visible: bool,
 }
 
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct OverlayStyle {
+    pub accent: String,
+    pub bg_opacity: f32,
+    pub font_size: u32,
+    pub radius: u32,
+    /// `"bottom-left"`, `"bottom-right"`, `"top-left"`, `"top-right"`, `"center"`.
+    pub position: String,
+}
+
+impl Default for OverlayStyle {
+    fn default() -> Self {
+        Self {
+            accent: "#53fc18".to_string(),
+            bg_opacity: 0.90,
+            font_size: 19,
+            radius: 14,
+            position: "bottom-left".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct OverlayEvent {
     pub kind: &'static str,
@@ -188,6 +250,8 @@ pub struct OverlayEvent {
     pub poll: Option<OverlayPoll>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goal: Option<OverlayGoal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<OverlayStyle>,
 }
 
 impl OverlayEvent {
@@ -197,6 +261,7 @@ impl OverlayEvent {
             text: text.into(),
             poll: None,
             goal: None,
+            style: None,
         }
     }
 
@@ -206,6 +271,7 @@ impl OverlayEvent {
             text: String::new(),
             poll,
             goal: None,
+            style: None,
         }
     }
 
@@ -215,6 +281,17 @@ impl OverlayEvent {
             text: String::new(),
             poll: None,
             goal,
+            style: None,
+        }
+    }
+
+    pub fn style_state(style: OverlayStyle) -> Self {
+        Self {
+            kind: "style",
+            text: String::new(),
+            poll: None,
+            goal: None,
+            style: Some(style),
         }
     }
 }
