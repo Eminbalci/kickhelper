@@ -5749,7 +5749,9 @@ async fn run_backend(
                             }));
                         } else if !pcm.is_empty() && !worker_cancel.load(Ordering::Relaxed) {
                             let wav = encode_wav_i16(&pcm, rate);
+                            let wav_len = wav.len();
                             let url = push_audio_blob(&worker_audio_store, wav, "audio/wav");
+                            info!("TTS (overlay /audio) queued: {url} ({wav_len} bytes)");
                             let _ = worker_overlay.send(OverlayEvent::new("audio", url));
                         }
                         worker_cancel.store(false, Ordering::Relaxed);
