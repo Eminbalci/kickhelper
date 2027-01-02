@@ -738,19 +738,6 @@ const WIDGET_HTML: &str = r##"<!doctype html>
   }
   const audioQueue = [];
   let activeAudio = null;
-  let audioUnlockEl = null;
-  function showAudioUnlock() {
-    if (audioUnlockEl || ONLY !== "audio") return;
-    audioUnlockEl = document.createElement("button");
-    audioUnlockEl.textContent = "Sesi acmak icin tikla";
-    audioUnlockEl.style.cssText = "position:fixed;left:12px;top:12px;padding:8px 14px;border-radius:999px;border:1px solid #E07A4F;background:#171715;color:#F2EFE9;font-family:sans-serif;font-size:12px;cursor:pointer;z-index:9999";
-    audioUnlockEl.onclick = () => {
-      audioUnlockEl.remove();
-      audioUnlockEl = null;
-      playNextAudio();
-    };
-    document.body.appendChild(audioUnlockEl);
-  }
   function playNextAudio() {
     if (activeAudio || audioQueue.length === 0) return;
     const url = audioQueue[0];
@@ -761,17 +748,12 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     a.onerror = () => { audioQueue.shift(); activeAudio = null; playNextAudio(); };
     const p = a.play();
     if (p && typeof p.catch === "function") {
-      p.catch((err) => {
+      p.catch(() => {
         activeAudio = null;
-        if (err && err.name === "NotAllowedError") {
-          showAudioUnlock();
-        } else {
-          audioQueue.shift();
-          playNextAudio();
-        }
       });
     }
   }
+  window.addEventListener("pointerdown", () => { if (!activeAudio && audioQueue.length > 0) playNextAudio(); });
   function stopAllAudio() {
     audioQueue.length = 0;
     if (activeAudio) {
