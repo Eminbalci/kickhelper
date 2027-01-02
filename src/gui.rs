@@ -624,6 +624,72 @@ fn spawn_folder_dialog(
 ) {
 }
 
+fn is_windows_autostart_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "KickHelper",
+            ])
+            .creation_flags(0x0800_0000)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn set_windows_autostart(enabled: bool) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("reg");
+        cmd.creation_flags(0x0800_0000)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if enabled {
+            if let Ok(exe) = std::env::current_exe() {
+                let quoted = format!("\"{}\"", exe.display());
+                let _ = cmd
+                    .args([
+                        "add",
+                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                        "/v",
+                        "KickHelper",
+                        "/t",
+                        "REG_SZ",
+                        "/d",
+                        &quoted,
+                        "/f",
+                    ])
+                    .status();
+            }
+        } else {
+            let _ = cmd
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "KickHelper",
+                    "/f",
+                ])
+                .status();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+    }
+}
+
 fn build_tray_icon() -> (
     Option<tray_icon::TrayIcon>,
     Option<tray_icon::menu::MenuId>,
@@ -762,6 +828,7 @@ struct KickTtsApp {
     cal_max_mic: f32,
     cal_max_sys: f32,
     minimize_to_tray: bool,
+    windows_autostart: bool,
     short_layout: ShortLayout,
     short_title_text: String,
     health_ffmpeg_ok: bool,
@@ -1057,6 +1124,7 @@ impl KickTtsApp {
             cal_max_mic: 0.0,
             cal_max_sys: 0.0,
             minimize_to_tray: saved.minimize_to_tray,
+            windows_autostart: is_windows_autostart_enabled(),
             short_layout: saved.short_layout,
             short_title_text: saved.short_title_text,
             health_ffmpeg_ok: std::process::Command::new("ffmpeg")
@@ -3536,10 +3604,18 @@ impl KickTtsApp {
 
         card_frame().show(ui, |ui| {
             section_title(ui, "OBS CANLI OVERLAY");
+            let base = format!("http://127.0.0.1:{}", self.overlay_port);
             ui.label(
-                RichText::new(format!("Tarayici Kaynagi: http://127.0.0.1:{}", self.overlay_port))
-                    .size(12.0)
+                RichText::new(format!("Tumu: {base}"))
+                    .size(11.5)
                     .color(ACCENT),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "Ayri kaynaklar:\n• TTS: {base}/tts\n• Bildirim: {base}/alert\n• Anket: {base}/poll\n• Hedef: {base}/goal"
+                ))
+                .size(11.0)
+                .color(MUTED),
             );
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -3937,6 +4013,15 @@ impl KickTtsApp {
                 .changed()
             {
                 self.persist_session();
+            }
+            if ui
+                .checkbox(
+                    &mut self.windows_autostart,
+                    "Windows acilisinda otomatik baslat",
+                )
+                .changed()
+            {
+                set_windows_autostart(self.windows_autostart);
             }
         });
 

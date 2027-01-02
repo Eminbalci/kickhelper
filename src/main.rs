@@ -36,6 +36,13 @@ use crate::filter::MessageFilter;
 use crate::kick::{KickEvent, fetch_chatroom_id, listen_forever};
 
 fn main() -> Result<()> {
+    // Ensure relative paths (models/, clips/, profiles/, last_session.json) resolve
+    // next to kickhelper.exe even when launched from Windows Startup (CWD = System32).
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(dir) = exe_path.parent() {
+            let _ = std::env::set_current_dir(dir);
+        }
+    }
     let _ = dotenvy::dotenv();
 
     let log_path = std::env::current_exe()
