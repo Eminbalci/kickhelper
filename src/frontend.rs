@@ -1,6 +1,8 @@
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use normalizer_tr::{NormalizeOptions, Normalizer};
+use regex::{Captures, Regex};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const LETTERS_PER_SECOND: f32 = 18.0;
@@ -32,6 +34,147 @@ fn is_unsafe_char(ch: char) -> bool {
     )
 }
 
+fn currency_name_tr(code: &str) -> Option<&'static str> {
+    match code.trim().to_uppercase().as_str() {
+        "PLN" | "ZŁ" | "ZL" => Some("polonya zlotisi"),
+        "EUR" | "€" => Some("euro"),
+        "USD" | "$" => Some("dolar"),
+        "GBP" | "£" => Some("sterlin"),
+        "TRY" | "TL" | "₺" => Some("türk lirası"),
+        "CHF" => Some("isviçre frangı"),
+        "CAD" => Some("kanada doları"),
+        "AUD" => Some("avustralya doları"),
+        "JPY" | "¥" => Some("japon yeni"),
+        "RUB" => Some("rus rublesi"),
+        "SEK" => Some("isveç kronu"),
+        "NOK" => Some("norveç kronu"),
+        "DKK" => Some("danimarka kronu"),
+        "CZK" => Some("çek korunası"),
+        "HUF" => Some("macar forinti"),
+        "RON" => Some("romen leyi"),
+        "BGN" => Some("bulgar levası"),
+        "UAH" => Some("ukrayna grivnası"),
+        "AZN" => Some("azerbaycan manatı"),
+        _ => None,
+    }
+}
+
+fn u64_to_turkish(mut n: u64) -> String {
+    const ONES: [&str; 10] = [
+        "", "bir", "iki", "üç", "dört", "beş", "altı", "yedi", "sekiz", "dokuz",
+    ];
+    const TENS: [&str; 10] = [
+        "", "on", "yirmi", "otuz", "kırk", "elli", "altmış", "yetmiş", "seksen", "doksan",
+    ];
+    if n == 0 {
+        return "sıfır".to_string();
+    }
+    let below_1000 = |v: u64| -> String {
+        let mut p = Vec::new();
+        let h = v / 100;
+        let t = (v % 100) / 10;
+        let o = v % 10;
+        if h == 1 {
+            p.push("yüz");
+        } else if h > 1 {
+            p.push(ONES[h as usize]);
+            p.push("yüz");
+        }
+        if t > 0 {
+            p.push(TENS[t as usize]);
+        }
+        if o > 0 {
+            p.push(ONES[o as usize]);
+        }
+        p.join(" ")
+    };
+
+    let mut parts = Vec::new();
+    let scales: [(u64, &str); 3] = [(1_000_000_000, "milyar"), (1_000_000, "milyon"), (1_000, "bin")];
+    for (div, label) in scales {
+        if n >= div {
+            let q = n / div;
+            n %= div;
+            if div == 1_000 && q == 1 {
+                parts.push(label.to_string());
+            } else {
+                parts.push(format!("{} {label}", below_1000(q)));
+            }
+        }
+    }
+    if n > 0 {
+        parts.push(below_1000(n));
+    }
+    parts.join(" ")
+}
+
+fn decimal_to_turkish(raw: &str) -> Option<String> {
+    let normalized = raw.replace(',', ".");
+    if let Some((int_s, frac_s)) = normalized.split_once('.') {
+        let int_v = int_s.parse::<u64>().ok()?;
+        let frac_trimmed = frac_s.trim_end_matches('0');
+        if frac_trimmed.is_empty() {
+            return Some(u64_to_turkish(int_v));
+        }
+        let frac_v = frac_s.parse::<u64>().ok()?;
+        Some(format!("{} virgül {}", u64_to_turkish(int_v), u64_to_turkish(frac_v)))
+    } else {
+        let v = normalized.parse::<u64>().ok()?;
+        Some(u64_to_turkish(v))
+    }
+}
+
+/// Converts currencies (e.g. `PLN`, `€`, `15.50 EUR`) and numbers into Turkish spoken words.
+pub fn expand_numbers_and_currencies(text: &str) -> String {
+    static SUFFIX_CUR: OnceLock<Regex> = OnceLock::new();
+    static PREFIX_CUR: OnceLock<Regex> = OnceLock::new();
+    static PLAIN_NUM: OnceLock<Regex> = OnceLock::new();
+    static STANDALONE_CODE: OnceLock<Regex> = OnceLock::new();
+
+    let suffix_re = SUFFIX_CUR.get_or_init(|| {
+        Regex::new(r"(?i)\b(\d+(?:[.,]\d{1,2})?)\s*(PLN|zł|zl|EUR|USD|GBP|TRY|TL|CHF|CAD|AUD|JPY|RUB|SEK|NOK|DKK|CZK|HUF|RON|BGN|UAH|AZN|€|\$|£|₺|¥)\b?")
+            .expect("suffix currency regex")
+    });
+    let prefix_re = PREFIX_CUR.get_or_init(|| {
+        Regex::new(r"(?i)(€|\$|£|₺|¥|\b(?:PLN|EUR|USD|GBP|TRY|TL|CHF|CAD|AUD|JPY|RUB|SEK|NOK|DKK|CZK|HUF|RON|BGN|UAH|AZN))\s*(\d+(?:[.,]\d{1,2})?)\b")
+            .expect("prefix currency regex")
+    });
+    let plain_num_re = PLAIN_NUM.get_or_init(|| {
+        Regex::new(r"\b(\d+(?:[.,]\d{1,2})?)\b").expect("plain number regex")
+    });
+    let code_re = STANDALONE_CODE.get_or_init(|| {
+        Regex::new(r"(?i)\b(PLN|EUR|USD|GBP|TRY|CHF|CAD|AUD|JPY|RUB|SEK|NOK|DKK|CZK|HUF|RON|BGN|UAH|AZN)\b")
+            .expect("currency code regex")
+    });
+
+    let step1 = suffix_re.replace_all(text, |caps: &Captures| {
+        let num = decimal_to_turkish(&caps[1]).unwrap_or_else(|| caps[1].to_string());
+        if let Some(cur) = currency_name_tr(&caps[2]) {
+            format!("{num} {cur}")
+        } else {
+            caps[0].to_string()
+        }
+    });
+    let step2 = prefix_re.replace_all(&step1, |caps: &Captures| {
+        let num = decimal_to_turkish(&caps[2]).unwrap_or_else(|| caps[2].to_string());
+        if let Some(cur) = currency_name_tr(&caps[1]) {
+            format!("{num} {cur}")
+        } else {
+            caps[0].to_string()
+        }
+    });
+    let step3 = plain_num_re.replace_all(&step2, |caps: &Captures| {
+        decimal_to_turkish(&caps[1]).unwrap_or_else(|| caps[0].to_string())
+    });
+    code_re
+        .replace_all(&step3, |caps: &Captures| {
+            currency_name_tr(&caps[1])
+                .unwrap_or(&caps[0])
+                .to_string()
+        })
+        .into_owned()
+}
+
 pub fn normalize_turkish(normalizer: &Normalizer, text: &str) -> String {
     let cleaned: String = text
         .chars()
@@ -40,6 +183,7 @@ pub fn normalize_turkish(normalizer: &Normalizer, text: &str) -> String {
     if cleaned.trim().is_empty() {
         return String::new();
     }
+    let cleaned = expand_numbers_and_currencies(&cleaned);
 
     let opts = NormalizeOptions::default();
     let mut blocks = Vec::new();
@@ -203,6 +347,15 @@ mod tests {
     fn preserves_turkish_casing_and_strips_accents() {
         let vocab: HashSet<char> = " abcdefghijklmnopqrstuvwxyzçğıöşü.!?,".chars().collect();
         assert_eq!(alphabet("İSTANBUL IŞIK café", &vocab), "istanbul ışık cafe");
+    }
+
+    #[test]
+    fn expands_numbers_and_currencies_to_turkish_words() {
+        assert_eq!(expand_numbers_and_currencies("1 PLN"), "bir polonya zlotisi");
+        assert_eq!(expand_numbers_and_currencies("€15.50"), "on beş virgül elli euro");
+        assert_eq!(expand_numbers_and_currencies("100,25 TL"), "yüz virgül yirmi beş türk lirası");
+        assert_eq!(expand_numbers_and_currencies("2027"), "iki bin yirmi yedi");
+        assert_eq!(expand_numbers_and_currencies("PLN geldi"), "polonya zlotisi geldi");
     }
 
     #[test]
