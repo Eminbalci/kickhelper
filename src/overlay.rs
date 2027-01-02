@@ -197,30 +197,93 @@ pub struct OverlayGoal {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OverlayStyle {
-    /// `"clean"`, `"glass"`, `"bare"`, `"block"`, `"pill"`.
+    /// `"clean"`, `"glass"`, `"bare"`, `"block"`, `"pill"`, `"outline"`, `"minimal"`.
     pub preset: String,
     pub accent: String,
     pub text_color: String,
     pub bg_color: String,
     pub bg_opacity: f32,
+    pub border_width: u32,
+    pub blur_px: u32,
+    pub shadow: bool,
     pub font: String,
     pub font_size: u32,
+    pub font_weight: u32,
+    pub uppercase: bool,
     pub radius: u32,
+    pub padding_px: u32,
+    pub max_width_px: u32,
     pub size_pct: u32,
     /// 9-grid: `"top-left"`, `"top-center"`, `"top-right"`, `"center-left"`, `"center"`,
     /// `"center-right"`, `"bottom-left"`, `"bottom-center"`, `"bottom-right"`.
     pub position: String,
+    pub offset_x: i32,
+    pub offset_y: i32,
     /// `"on"`, `"calm"`, `"off"`.
     pub animation: String,
     /// `"fade"`, `"up"`, `"down"`, `"left"`, `"right"`.
     pub anim_dir: String,
+    // Alerts & Donation
     pub alert_duration_secs: u32,
-    pub goal_auto_raise: bool,
-    pub goal_show_percent: bool,
     pub show_popup: bool,
+    pub alert_show_label: bool,
+    pub donation_title: String,
+    pub donation_show_amount: bool,
+    pub donation_show_message: bool,
+    // Alert Banner
+    pub banner_full_width: bool,
+    pub banner_show_pill: bool,
+    // Chat Highlight
+    pub highlight_badge_text: String,
+    pub highlight_show_user: bool,
+    pub highlight_auto_hide_secs: u32,
+    // TTS
+    pub tts_title: String,
+    pub tts_show_header: bool,
+    pub tts_auto_hide_secs: u32,
+    // Chat
+    pub chat_title: String,
+    pub chat_show_header: bool,
     pub chat_hide_secs: u32,
     pub chat_max_msgs: u32,
     pub chat_show_time: bool,
+    // Poll
+    pub poll_title: String,
+    pub poll_show_votes: bool,
+    pub poll_show_timer: bool,
+    // Goal
+    pub goal_auto_raise: bool,
+    pub goal_show_percent: bool,
+    pub goal_show_title: bool,
+    pub goal_bar_height: u32,
+    // Latest
+    pub latest_title: String,
+    pub latest_show_follower: bool,
+    pub latest_show_sub: bool,
+    pub latest_show_gifter: bool,
+    pub latest_layout: String,
+    // Feed
+    pub feed_title: String,
+    pub feed_show_header: bool,
+    pub feed_max_items: u32,
+    // Ticker
+    pub ticker_speed_secs: u32,
+    pub ticker_separator: String,
+    // Counter
+    pub counter_title: String,
+    pub counter_show_viewers: bool,
+    pub counter_show_followers: bool,
+    pub counter_show_subs: bool,
+    pub counter_show_deaths: bool,
+    pub counter_show_wl: bool,
+    // Timer
+    pub timer_show_label: bool,
+    pub timer_show_badge: bool,
+    pub timer_font_scale: f32,
+    // Emote Wall
+    pub emote_size_px: u32,
+    pub emote_speed_secs: f32,
+    pub emote_max_count: u32,
 }
 
 impl Default for OverlayStyle {
@@ -231,20 +294,70 @@ impl Default for OverlayStyle {
             text_color: "#F2EFE9".to_string(),
             bg_color: "#171715".to_string(),
             bg_opacity: 0.92,
+            border_width: 1,
+            blur_px: 14,
+            shadow: true,
             font: "Plus Jakarta Sans".to_string(),
             font_size: 18,
+            font_weight: 500,
+            uppercase: false,
             radius: 18,
+            padding_px: 18,
+            max_width_px: 0,
             size_pct: 100,
             position: "bottom-left".to_string(),
+            offset_x: 0,
+            offset_y: 0,
             animation: "on".to_string(),
             anim_dir: "up".to_string(),
             alert_duration_secs: 5,
-            goal_auto_raise: false,
-            goal_show_percent: true,
             show_popup: true,
+            alert_show_label: true,
+            donation_title: "BAGIS".to_string(),
+            donation_show_amount: true,
+            donation_show_message: true,
+            banner_full_width: false,
+            banner_show_pill: true,
+            highlight_badge_text: "ONE CIKAN MESAJ".to_string(),
+            highlight_show_user: true,
+            highlight_auto_hide_secs: 0,
+            tts_title: "CANLI TTS".to_string(),
+            tts_show_header: true,
+            tts_auto_hide_secs: 0,
+            chat_title: "SOHBET".to_string(),
+            chat_show_header: true,
             chat_hide_secs: 25,
             chat_max_msgs: 12,
             chat_show_time: false,
+            poll_title: "CANLI ANKET".to_string(),
+            poll_show_votes: true,
+            poll_show_timer: true,
+            goal_auto_raise: false,
+            goal_show_percent: true,
+            goal_show_title: true,
+            goal_bar_height: 8,
+            latest_title: "SON ETKILESIMLER".to_string(),
+            latest_show_follower: true,
+            latest_show_sub: true,
+            latest_show_gifter: true,
+            latest_layout: "stack".to_string(),
+            feed_title: "SON OLAYLAR".to_string(),
+            feed_show_header: true,
+            feed_max_items: 8,
+            ticker_speed_secs: 24,
+            ticker_separator: "•".to_string(),
+            counter_title: "SAYACLAR".to_string(),
+            counter_show_viewers: true,
+            counter_show_followers: true,
+            counter_show_subs: true,
+            counter_show_deaths: true,
+            counter_show_wl: true,
+            timer_show_label: true,
+            timer_show_badge: true,
+            timer_font_scale: 1.0,
+            emote_size_px: 40,
+            emote_speed_secs: 3.6,
+            emote_max_count: 18,
         }
     }
 }
@@ -789,15 +902,15 @@ const WIDGET_HTML: &str = r##"<!doctype html>
       activeAudio = null;
     }
   }
-  let STYLE = { preset: "clean", accent: "#E07A4F", text_color: "#F2EFE9", bg_color: "#171715", bg_opacity: 0.92, font: "Plus Jakarta Sans", font_size: 18, radius: 18, size_pct: 100, position: "bottom-left", animation: "on", anim_dir: "up", alert_duration_secs: 5, goal_auto_raise: false, goal_show_percent: true, show_popup: true };
-  let alertTimer = null, pollHideTimer = null, pollTick = null, pollRemaining = null;
+  let STYLE = { preset: "clean", accent: "#E07A4F", text_color: "#F2EFE9", bg_color: "#171715", bg_opacity: 0.92, border_width: 1, blur_px: 14, shadow: true, font: "Plus Jakarta Sans", font_size: 18, font_weight: 500, uppercase: false, radius: 18, padding_px: 18, max_width_px: 0, size_pct: 100, position: "bottom-left", offset_x: 0, offset_y: 0, animation: "on", anim_dir: "up", alert_duration_secs: 5, show_popup: true, alert_show_label: true, donation_title: "BAGIS", donation_show_amount: true, donation_show_message: true, banner_full_width: false, banner_show_pill: true, highlight_badge_text: "ONE CIKAN MESAJ", highlight_show_user: true, highlight_auto_hide_secs: 0, tts_title: "CANLI TTS", tts_show_header: true, tts_auto_hide_secs: 0, chat_title: "SOHBET", chat_show_header: true, chat_hide_secs: 25, chat_max_msgs: 12, chat_show_time: false, poll_title: "CANLI ANKET", poll_show_votes: true, poll_show_timer: true, goal_auto_raise: false, goal_show_percent: true, goal_show_title: true, goal_bar_height: 8, latest_title: "SON ETKILESIMLER", latest_show_follower: true, latest_show_sub: true, latest_show_gifter: true, latest_layout: "stack", feed_title: "SON OLAYLAR", feed_show_header: true, feed_max_items: 8, ticker_speed_secs: 24, ticker_separator: "•", counter_title: "SAYACLAR", counter_show_viewers: true, counter_show_followers: true, counter_show_subs: true, counter_show_deaths: true, counter_show_wl: true, timer_show_label: true, timer_show_badge: true, timer_font_scale: 1.0, emote_size_px: 40, emote_speed_secs: 3.6, emote_max_count: 18 };
+  let alertTimer = null, pollHideTimer = null, pollTick = null, pollRemaining = null, ttsHideTimer = null, hlHideTimer = null;
   let timerState = { label: "YAYIN SAYACI", remaining_secs: 3600, running: false };
   let recentEvents = [];
   let chatMsgs = [];
 
   function hexToRgb(h) {
-    const clean = (h || "#0c1012").replace("#", "");
-    if (clean.length !== 6) return "12,16,18";
+    const clean = (h || "#171715").replace("#", "");
+    if (clean.length !== 6) return "23,23,21";
     return `${parseInt(clean.slice(0,2),16)},${parseInt(clean.slice(2,4),16)},${parseInt(clean.slice(4,6),16)}`;
   }
 
@@ -805,16 +918,20 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     if (!s) return;
     STYLE = { ...STYLE, ...s };
     const r = document.documentElement.style;
-    r.setProperty("--accent", STYLE.accent);
-    r.setProperty("--text", STYLE.text_color || "#ffffff");
-    r.setProperty("--bg-alpha", String(STYLE.bg_opacity ?? 0.9));
-    r.setProperty("--radius", `${STYLE.radius ?? 14}px`);
-    r.setProperty("--fs", `${STYLE.font_size ?? 19}px`);
+    r.setProperty("--accent", STYLE.accent || "#E07A4F");
+    r.setProperty("--text", STYLE.text_color || "#F2EFE9");
+    r.setProperty("--bg-alpha", String(STYLE.bg_opacity ?? 0.92));
+    r.setProperty("--radius", `${STYLE.radius ?? 18}px`);
+    r.setProperty("--fs", `${STYLE.font_size ?? 18}px`);
     r.setProperty("--scale", String((STYLE.size_pct || 100) / 100));
-    r.setProperty("--font", `"${STYLE.font || "Inter"}", "Segoe UI", system-ui, sans-serif`);
+    r.setProperty("--font", `"${STYLE.font || "Plus Jakarta Sans"}", "Segoe UI", system-ui, sans-serif`);
     const rgb = hexToRgb(STYLE.bg_color);
     const hud = document.getElementById("hud");
-    hud.style.left = "auto"; hud.style.right = "auto"; hud.style.top = "auto"; hud.style.bottom = "auto"; hud.style.transform = `scale(${(STYLE.size_pct || 100)/100})`;
+    const ox = Number(STYLE.offset_x || 0);
+    const oy = Number(STYLE.offset_y || 0);
+    hud.style.left = "auto"; hud.style.right = "auto"; hud.style.top = "auto"; hud.style.bottom = "auto";
+    hud.style.width = (STYLE.max_width_px && STYLE.max_width_px > 0) ? `${STYLE.max_width_px}px` : "430px";
+    hud.style.transform = `translate(${ox}px, ${oy}px) scale(${(STYLE.size_pct || 100)/100})`;
     const p = STYLE.position || "bottom-left";
     const [vy, vx] = p.includes("-") ? p.split("-") : ["center", "center"];
     if (vy === "top") hud.style.top = "24px";
@@ -822,13 +939,61 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     else { hud.style.top = "50%"; }
     if (vx === "left") hud.style.left = "24px";
     else if (vx === "right") hud.style.right = "24px";
-    else { hud.style.left = "50%"; hud.style.transform = `translate(-50%, ${vy==="center"?"-50%":"0"}) scale(${(STYLE.size_pct || 100)/100})`; }
+    else { hud.style.left = "50%"; hud.style.transform = `translate(calc(-50% + ${ox}px), calc(${vy==="center"?"-50%":"0px"} + ${oy}px)) scale(${(STYLE.size_pct || 100)/100})`; }
     hud.style.transformOrigin = `${vy === "top" ? "top" : "bottom"} ${vx === "right" ? "right" : "left"}`;
+    const bw = Number(STYLE.border_width ?? 1);
+    const blur = Number(STYLE.blur_px ?? 14);
+    const pad = Number(STYLE.padding_px ?? 16);
+    const fw = Number(STYLE.font_weight ?? 500);
     document.querySelectorAll(".card").forEach((c) => {
-      c.style.background = `rgba(${rgb},${(STYLE.bg_opacity ?? 0.9).toFixed(2)})`;
-      c.classList.remove("preset-clean","preset-glass","preset-bare","preset-block","preset-pill","anim-on","anim-calm","anim-off","dir-up","dir-down","dir-left","dir-right","dir-fade");
+      c.style.background = STYLE.preset === "bare" ? "transparent" : `rgba(${rgb},${(STYLE.bg_opacity ?? 0.92).toFixed(2)})`;
+      c.style.borderWidth = `${STYLE.preset === "bare" ? 0 : bw}px`;
+      c.style.borderStyle = bw > 0 && STYLE.preset !== "bare" ? "solid" : "none";
+      c.style.backdropFilter = blur > 0 && STYLE.preset !== "bare" ? `blur(${blur}px)` : "none";
+      c.style.webkitBackdropFilter = c.style.backdropFilter;
+      c.style.boxShadow = STYLE.shadow !== false && STYLE.preset !== "bare" ? "0 12px 32px -10px rgba(0,0,0,0.55)" : "none";
+      c.style.padding = `${Math.max(4, Math.round(pad * 0.85))}px ${pad}px`;
+      c.style.fontWeight = String(fw);
+      c.style.textTransform = STYLE.uppercase ? "uppercase" : "none";
+      c.classList.remove("preset-clean","preset-glass","preset-bare","preset-block","preset-pill","preset-outline","preset-minimal","anim-on","anim-calm","anim-off","dir-up","dir-down","dir-left","dir-right","dir-fade");
       c.classList.add(`preset-${STYLE.preset || "clean"}`, `anim-${STYLE.animation || "on"}`, `dir-${STYLE.anim_dir || "up"}`);
     });
+    // Per-widget live style hooks
+    const tLabel = document.querySelector("#ttsCard .label");
+    if (tLabel) { tLabel.textContent = STYLE.tts_title || "CANLI TTS"; tLabel.style.display = STYLE.tts_show_header !== false ? "" : "none"; }
+    const cLabel = document.querySelector("#chatCard .label");
+    if (cLabel) { cLabel.textContent = STYLE.chat_title || "SOHBET"; cLabel.style.display = STYLE.chat_show_header !== false ? "" : "none"; }
+    const dLabel = document.getElementById("donLabel");
+    if (dLabel) dLabel.textContent = STYLE.donation_title || "BAGIS";
+    const aLabel = document.getElementById("alertLabel");
+    if (aLabel) aLabel.style.display = STYLE.alert_show_label !== false ? "" : "none";
+    const ab = document.getElementById("alertBannerCard");
+    if (ab) ab.style.width = STYLE.banner_full_width ? "calc(100vw - 48px)" : "";
+    const abPill = document.getElementById("abLabel");
+    if (abPill) abPill.style.display = STYLE.banner_show_pill !== false ? "" : "none";
+    const hlUser = document.getElementById("hlUser");
+    if (hlUser) hlUser.style.display = STYLE.highlight_show_user !== false ? "" : "none";
+    const hlBadge = document.querySelector("#highlightCard .timer-pill");
+    if (hlBadge) hlBadge.textContent = STYLE.highlight_badge_text || "ONE CIKAN MESAJ";
+    const fLabel = document.querySelector("#feedCard .label");
+    if (fLabel) { fLabel.textContent = STYLE.feed_title || "SON OLAYLAR"; fLabel.style.display = STYLE.feed_show_header !== false ? "" : "none"; }
+    const lLabel = document.querySelector("#latestCard .label");
+    if (lLabel) lLabel.textContent = STYLE.latest_title || "SON ETKILESIMLER";
+    const ctLabel = document.querySelector("#counterCard .label");
+    if (ctLabel) ctLabel.textContent = STYLE.counter_title || "SAYACLAR";
+    const gTitle = document.getElementById("goalTitle");
+    if (gTitle) gTitle.style.display = STYLE.goal_show_title !== false ? "" : "none";
+    const gTrack = document.querySelector(".goal-track");
+    if (gTrack) gTrack.style.height = `${Math.max(4, STYLE.goal_bar_height || 8)}px`;
+    const tiLabel = document.getElementById("timerLabel");
+    if (tiLabel) tiLabel.style.display = STYLE.timer_show_label !== false ? "" : "none";
+    const tiBadge = document.getElementById("timerBadge");
+    if (tiBadge) tiBadge.style.display = STYLE.timer_show_badge !== false ? "" : "none";
+    const tiVal = document.getElementById("timerVal");
+    if (tiVal) tiVal.style.setProperty("font-size", `${Math.round(44 * (STYLE.timer_font_scale || 1.0))}px`, "important");
+    const tkInner = document.getElementById("tickerInner");
+    if (tkInner) tkInner.style.animationDuration = `${Math.max(8, STYLE.ticker_speed_secs || 24)}s`;
+    renderChatList();
   }
 
   function showPopup(txt) {
@@ -844,9 +1009,9 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     if (!ALLOW("donation")) return;
     document.getElementById("donSender").textContent = sender || "Bir izleyici";
     const am = document.getElementById("donAmount");
-    if (amount) { am.textContent = amount; am.style.display = "inline-block"; } else { am.style.display = "none"; }
+    if (amount && STYLE.donation_show_amount !== false) { am.textContent = amount; am.style.display = "inline-block"; } else { am.style.display = "none"; }
     const dm = document.getElementById("donMsg");
-    if (message) { dm.textContent = message; dm.style.display = "block"; } else { dm.style.display = "none"; }
+    if (message && STYLE.donation_show_message !== false) { dm.textContent = message; dm.style.display = "block"; } else { dm.style.display = "none"; }
     const c = document.getElementById("donationCard");
     c.classList.add("show");
     clearTimeout(c._t);
@@ -882,23 +1047,28 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     if (!ALLOW("chat-highlight")) return;
     const c = document.getElementById("highlightCard");
     if (!c) return;
+    clearTimeout(hlHideTimer);
     if (!visible || !text) { c.classList.remove("show"); return; }
     document.getElementById("hlUser").textContent = user || "IZLEYICI";
     document.getElementById("hlText").textContent = text;
     c.classList.add("show");
+    const ah = Number(STYLE.highlight_auto_hide_secs || 0);
+    if (ah > 0) hlHideTimer = setTimeout(() => c.classList.remove("show"), ah * 1000);
   }
 
   function pushEventItem(txt) {
+    const maxF = Math.max(2, Math.min(20, STYLE.feed_max_items || 8));
     recentEvents.unshift(txt);
-    recentEvents = recentEvents.slice(0, 8);
+    recentEvents = recentEvents.slice(0, maxF);
     if (ALLOW("feed")) {
       document.getElementById("feedCard").classList.add("show");
       const fb = document.getElementById("feedBody");
       fb.innerHTML = recentEvents.map((e) => `<div class="chat-row">${e}</div>`).join("");
     }
     if (ALLOW("ticker")) {
+      const sep = STYLE.ticker_separator || "•";
       document.getElementById("ticker").classList.add("show");
-      document.getElementById("tickerInner").textContent = recentEvents.join("   •   ");
+      document.getElementById("tickerInner").textContent = recentEvents.join(`   ${sep}   `);
     }
   }
 
@@ -922,7 +1092,7 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     const label = document.getElementById("pollLabel");
     clearTimeout(pollHideTimer); clearInterval(pollTick);
     if (!p) { card.classList.remove("show"); return; }
-    label.textContent = p.active ? "CANLI ANKET" : "ANKET BITTI";
+    label.textContent = p.active ? (STYLE.poll_title || "CANLI ANKET") : "ANKET BITTI";
     document.getElementById("pollQuestion").textContent = p.question;
     const total = p.votes.reduce((a, b) => a + b, 0);
     const box = document.getElementById("pollOptions");
@@ -933,15 +1103,17 @@ const WIDGET_HTML: &str = r##"<!doctype html>
       const row = document.createElement("div"); row.className = "opt";
       const bar = document.createElement("div"); bar.className = "bar"; bar.style.width = pct + "%";
       const left = document.createElement("span"); left.textContent = `${i + 1}. ${opt}`;
-      const right = document.createElement("span"); right.textContent = `${v} oy (${pct}%)`;
+      const right = document.createElement("span"); right.textContent = STYLE.poll_show_votes !== false ? `${v} oy (${pct}%)` : `${pct}%`;
       row.append(bar, left, right); box.appendChild(row);
     });
     card.classList.add("show");
-    if (p.active && typeof p.remaining_secs === "number") {
+    const t = document.getElementById("pollTimer");
+    if (p.active && typeof p.remaining_secs === "number" && STYLE.poll_show_timer !== false) {
       pollRemaining = p.remaining_secs;
-      const t = document.getElementById("pollTimer");
       t.style.display = "inline-block"; t.textContent = pollRemaining + "s";
       pollTick = setInterval(() => { if (pollRemaining > 0) { pollRemaining -= 1; t.textContent = pollRemaining + "s"; } else clearInterval(pollTick); }, 1000);
+    } else if (t) {
+      t.style.display = "none";
     }
     if (!p.active) pollHideTimer = setTimeout(() => card.classList.remove("show"), 6000);
   }
@@ -949,17 +1121,27 @@ const WIDGET_HTML: &str = r##"<!doctype html>
   function renderCounters(c) {
     if (!ALLOW("counter") || !c) return;
     document.getElementById("counterCard").classList.add("show");
-    document.getElementById("counterGrid").innerHTML =
-      `<span><b>IZLEYICI</b>${c.viewers}</span><span><b>TAKIP</b>${c.followers}</span><span><b>ABONE</b>${c.subs}</span><span><b>OLUM</b>${c.deaths}</span><span><b>W/L</b>${c.wins}-${c.losses}</span>`;
+    const items = [];
+    if (STYLE.counter_show_viewers !== false) items.push(`<span><b>IZLEYICI</b>${c.viewers}</span>`);
+    if (STYLE.counter_show_followers !== false) items.push(`<span><b>TAKIP</b>${c.followers}</span>`);
+    if (STYLE.counter_show_subs !== false) items.push(`<span><b>ABONE</b>${c.subs}</span>`);
+    if (STYLE.counter_show_deaths !== false) items.push(`<span><b>OLUM</b>${c.deaths}</span>`);
+    if (STYLE.counter_show_wl !== false) items.push(`<span><b>W/L</b>${c.wins}-${c.losses}</span>`);
+    document.getElementById("counterGrid").innerHTML = items.join("");
   }
 
   function renderLatest(l) {
     if (!ALLOW("latest") || !l) return;
-    document.getElementById("latestCard").classList.add("show");
-    document.getElementById("latestBody").innerHTML =
-      `<div><span style="color:var(--accent)">Son Takipci:</span> ${l.follower || "-"}</div>` +
-      `<div><span style="color:var(--accent)">Son Abone:</span> ${l.sub || "-"}</div>` +
-      `<div><span style="color:var(--accent)">Son Hediye:</span> ${l.gifter || "-"}</div>`;
+    const card = document.getElementById("latestCard");
+    card.classList.add("show");
+    const rows = [];
+    if (STYLE.latest_show_follower !== false) rows.push(`<div><span style="color:var(--accent)">Son Takipci:</span> ${l.follower || "-"}</div>`);
+    if (STYLE.latest_show_sub !== false) rows.push(`<div><span style="color:var(--accent)">Son Abone:</span> ${l.sub || "-"}</div>`);
+    if (STYLE.latest_show_gifter !== false) rows.push(`<div><span style="color:var(--accent)">Son Hediye:</span> ${l.gifter || "-"}</div>`);
+    const body = document.getElementById("latestBody");
+    body.style.display = STYLE.latest_layout === "row" ? "flex" : "block";
+    body.style.gap = STYLE.latest_layout === "row" ? "14px" : "";
+    body.innerHTML = rows.join("");
   }
 
   function fmtSec(sec) {
@@ -986,12 +1168,18 @@ const WIDGET_HTML: &str = r##"<!doctype html>
 
   function spawnEmote(txt) {
     if (!ALLOW("emote-wall")) return;
+    const stage = document.getElementById("emoteStage");
+    const maxC = Math.max(3, Number(STYLE.emote_max_count || 18));
+    while (stage.children.length >= maxC) stage.firstChild.remove();
     const el = document.createElement("div");
     el.className = "emote-pop";
     el.textContent = txt;
     el.style.left = `${8 + Math.random() * 84}%`;
-    document.getElementById("emoteStage").appendChild(el);
-    setTimeout(() => el.remove(), 3800);
+    el.style.fontSize = `${Math.max(18, Number(STYLE.emote_size_px || 40))}px`;
+    const spd = Math.max(1.2, Number(STYLE.emote_speed_secs || 3.6));
+    el.style.animationDuration = `${spd}s`;
+    stage.appendChild(el);
+    setTimeout(() => el.remove(), spd * 1000 + 200);
   }
 
   function renderChatList() {
@@ -1036,7 +1224,16 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     }
     else if (e.kind === "audio") { if (ONLY === "audio") { audioQueue.push(e.text); playNextAudio(); } }
     else if (e.kind === "stop_audio") { if (ONLY === "audio") stopAllAudio(); }
-    else if (e.kind === "tts") { if (ALLOW("tts")) { document.getElementById("ttsText").textContent = e.text; document.getElementById("ttsCard").classList.add("show"); } }
+    else if (e.kind === "tts") {
+      if (ALLOW("tts")) {
+        document.getElementById("ttsText").textContent = e.text;
+        const c = document.getElementById("ttsCard");
+        c.classList.add("show");
+        clearTimeout(ttsHideTimer);
+        const ah = Number(STYLE.tts_auto_hide_secs || 0);
+        if (ah > 0) ttsHideTimer = setTimeout(() => c.classList.remove("show"), ah * 1000);
+      }
+    }
     else if (e.kind === "idle") { document.getElementById("ttsCard").classList.remove("show"); }
     else if (e.kind === "clip") showAlert("KLIP ALINDI", e.text);
     else if (e.kind === "poll_state") renderPoll(e.poll);
@@ -1587,8 +1784,11 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     <section id="tab-studio" class="page">
       <div class="grid2">
         <div class="card">
-          <h2>Look (Overlay Ayarlari)</h2>
-          <p class="hint">Her overlay icin ayri renk, boyut, konum, animasyon ve font ayarla.</p>
+          <div class="row" style="justify-content:space-between;margin-bottom:4px">
+            <h2 style="margin:0">Overlay Ayarlari</h2>
+            <span class="pill" id="ovStatusPill">Genel</span>
+          </div>
+          <p class="hint">Her overlay icin bagimsiz gorunum, konum, renk ve kendine ozel davranis ayarlari.</p>
           <label>Duzenlenen Overlay</label>
           <select id="editTarget" onchange="onSelectEditTarget()">
             <option value="all">Tumu (Genel Varsayilan)</option>
@@ -1610,44 +1810,163 @@ const STUDIO_HTML: &str = r##"<!doctype html>
           <div class="row" style="margin-top:8px">
             <button class="btn" style="flex:1" onclick="resetWidgetStyle()">Varsayilana Sifirla</button>
           </div>
+
+          <h2 style="margin-top:14px">Gorunum &amp; Renk</h2>
           <label>Stil Sablonu</label>
           <select id="preset">
-            <option value="clean">Clean</option><option value="glass">Glass</option><option value="bare">Bare</option><option value="block">Block</option><option value="pill">Pill</option>
+            <option value="clean">Clean</option><option value="glass">Glass</option><option value="bare">Bare (Arka Plansiz)</option><option value="block">Block</option><option value="pill">Pill</option>
           </select>
-          <label>Vurgu Rengi <span id="accentVal">#E07A4F</span></label>
-          <input id="accent" type="color" value="#E07A4F" />
-          <label>Yazi Rengi</label>
-          <input id="text_color" type="color" value="#F2EFE9" />
+          <div class="row" style="gap:8px;margin-top:6px">
+            <div style="flex:1"><label>Vurgu <span id="accentVal">#E07A4F</span></label><input id="accent" type="color" value="#E07A4F" /></div>
+            <div style="flex:1"><label>Yazi</label><input id="text_color" type="color" value="#F2EFE9" /></div>
+            <div style="flex:1"><label>Arka Plan</label><input id="bg_color" type="color" value="#171715" /></div>
+          </div>
           <label>Arka Plan Opaklik <span id="opVal">92%</span></label>
           <input id="bg_opacity" type="range" min="0" max="1" step="0.05" value="0.92" />
+          <label>Cerceve Kalinligi <span id="bwVal">1px</span></label>
+          <input id="border_width" type="range" min="0" max="6" value="1" />
+          <label>Arka Plan Bulanikligi (Blur) <span id="blurVal">14px</span></label>
+          <input id="blur_px" type="range" min="0" max="24" value="14" />
+          <label class="chk"><input id="shadow" type="checkbox" checked onchange="saveStyle()" /> Golge efekti</label>
+
+          <h2 style="margin-top:14px">Yazi &amp; Boyut</h2>
           <label>Yazi Tipi</label>
           <select id="font">
             <option selected>Plus Jakarta Sans</option><option>Instrument Serif</option><option>JetBrains Mono</option><option>Inter</option><option>Montserrat</option><option>Poppins</option><option>Rubik</option><option>Orbitron</option><option>Bebas Neue</option><option>Press Start 2P</option>
           </select>
-          <label>Yazi Boyutu <span id="fsVal">19px</span></label>
-          <input id="font_size" type="range" min="12" max="34" value="19" />
+          <div class="row" style="gap:8px">
+            <div style="flex:1"><label>Boyut <span id="fsVal">18px</span></label><input id="font_size" type="range" min="12" max="36" value="18" /></div>
+            <div style="width:110px"><label>Kalinlik</label><select id="font_weight"><option value="400">Normal</option><option value="500" selected>Orta</option><option value="600">Yari</option><option value="700">Kalin</option><option value="800">Ekstra</option></select></div>
+          </div>
+          <label class="chk"><input id="uppercase" type="checkbox" onchange="saveStyle()" /> Tum metni BUYUK HARF yap</label>
           <label>Olcek (%) <span id="szVal">100%</span></label>
           <input id="size_pct" type="range" min="60" max="160" value="100" />
-          <label>Kose Yuvarlaklik <span id="radVal">14px</span></label>
-          <input id="radius" type="range" min="0" max="28" value="14" />
+          <div class="row" style="gap:8px">
+            <div style="flex:1"><label>Kose <span id="radVal">18px</span></label><input id="radius" type="range" min="0" max="28" value="18" /></div>
+            <div style="flex:1"><label>Ic Bosluk <span id="padVal">18px</span></label><input id="padding_px" type="range" min="4" max="40" value="18" /></div>
+          </div>
+          <label>Genislik (0=oto) <span id="mwVal">Oto</span></label>
+          <input id="max_width_px" type="range" min="0" max="1200" step="20" value="0" />
+
+          <h2 style="margin-top:14px">Konum &amp; Animasyon</h2>
           <label>Konum (9'lu Izgara)</label>
           <select id="position">
             <option value="top-left">Sol Ust</option><option value="top-center">Orta Ust</option><option value="top-right">Sag Ust</option>
             <option value="center-left">Sol Orta</option><option value="center">Tam Orta</option><option value="center-right">Sag Orta</option>
             <option value="bottom-left" selected>Sol Alt</option><option value="bottom-center">Orta Alt</option><option value="bottom-right">Sag Alt</option>
           </select>
-          <label>Animasyon</label>
-          <select id="animation"><option value="on">Acik (On)</option><option value="calm">Sakin (Calm)</option><option value="off">Kapali (Off)</option></select>
-          <label>Animasyon Yonu</label>
-          <select id="anim_dir"><option value="up">Yukari</option><option value="down">Asagi</option><option value="left">Soldan</option><option value="right">Sagdan</option><option value="fade">Soluklasma</option></select>
-          <label>Bildirim Suresi (sn) <span id="durVal">5s</span></label>
-          <input id="alert_duration_secs" type="range" min="2" max="15" value="5" />
-          <label>Chat Mesaj Suresi (sn, 0=hep) <span id="chatHideVal">25s</span></label>
-          <input id="chat_hide_secs" type="range" min="0" max="120" step="5" value="25" />
-          <label>Chat Maks Mesaj <span id="chatMaxVal">12</span></label>
-          <input id="chat_max_msgs" type="range" min="1" max="30" value="12" />
-          <label class="chk"><input id="chat_show_time" type="checkbox" onchange="saveStyle()" /> Chat mesajlarinda saat goster (SS:DD)</label>
-          <div style="margin-top:10px"><button class="btn primary" style="width:100%" onclick="saveStyle()">Secili Overlay'e Uygula</button></div>
+          <div class="row" style="gap:8px">
+            <div style="flex:1"><label>Kaydirma X <span id="oxVal">0px</span></label><input id="offset_x" type="range" min="-250" max="250" step="5" value="0" /></div>
+            <div style="flex:1"><label>Kaydirma Y <span id="oyVal">0px</span></label><input id="offset_y" type="range" min="-250" max="250" step="5" value="0" /></div>
+          </div>
+          <div class="row" style="gap:8px">
+            <div style="flex:1"><label>Animasyon</label><select id="animation"><option value="on">Acik</option><option value="calm">Sakin</option><option value="off">Kapali</option></select></div>
+            <div style="flex:1"><label>Yon</label><select id="anim_dir"><option value="up">Yukari</option><option value="down">Asagi</option><option value="left">Soldan</option><option value="right">Sagdan</option><option value="fade">Soluklasma</option></select></div>
+          </div>
+
+          <h2 style="margin-top:14px">Secili Overlay'e Ozel Ayarlar</h2>
+          <div id="wgPanel">
+            <div data-wg="tts">
+              <label>TTS Baslik Etiketi</label>
+              <input id="tts_title" type="text" value="CANLI TTS" onchange="saveStyle()" />
+              <label class="chk"><input id="tts_show_header" type="checkbox" checked onchange="saveStyle()" /> Baslik etiketini goster</label>
+              <label>Otomatik Gizleme (sn, 0=konusurken) <span id="ttsAhVal">0s</span></label>
+              <input id="tts_auto_hide_secs" type="range" min="0" max="20" value="0" />
+            </div>
+            <div data-wg="chat">
+              <label>Chat Baslik Etiketi</label>
+              <input id="chat_title" type="text" value="SOHBET" onchange="saveStyle()" />
+              <label class="chk"><input id="chat_show_header" type="checkbox" checked onchange="saveStyle()" /> Baslik etiketini goster</label>
+              <label>Mesaj Suresi (sn, 0=hep) <span id="chatHideVal">25s</span></label>
+              <input id="chat_hide_secs" type="range" min="0" max="120" step="5" value="25" />
+              <label>Maks Mesaj <span id="chatMaxVal">12</span></label>
+              <input id="chat_max_msgs" type="range" min="1" max="30" value="12" />
+              <label class="chk"><input id="chat_show_time" type="checkbox" onchange="saveStyle()" /> Saat goster (SS:DD)</label>
+            </div>
+            <div data-wg="donation">
+              <label>Bagis Baslik Etiketi</label>
+              <input id="donation_title" type="text" value="BAGIS" onchange="saveStyle()" />
+              <label>Gosterim Suresi (sn) <span id="durVal">5s</span></label>
+              <input id="alert_duration_secs" type="range" min="2" max="15" value="5" />
+              <label class="chk"><input id="donation_show_amount" type="checkbox" checked onchange="saveStyle()" /> Tutari goster</label>
+              <label class="chk"><input id="donation_show_message" type="checkbox" checked onchange="saveStyle()" /> Mesaji goster</label>
+              <label class="chk"><input id="show_popup" type="checkbox" checked onchange="saveStyle()" /> Sag ustte mini rozet goster</label>
+            </div>
+            <div data-wg="alert">
+              <label class="chk"><input id="alert_show_label" type="checkbox" checked onchange="saveStyle()" /> Bildirim etiketini goster</label>
+            </div>
+            <div data-wg="alert-banner">
+              <label class="chk"><input id="banner_full_width" type="checkbox" onchange="saveStyle()" /> Tam genislik serit</label>
+              <label class="chk"><input id="banner_show_pill" type="checkbox" checked onchange="saveStyle()" /> Etiket rozetini goster</label>
+            </div>
+            <div data-wg="chat-highlight">
+              <label>Rozet Metni</label>
+              <input id="highlight_badge_text" type="text" value="ONE CIKAN MESAJ" onchange="saveStyle()" />
+              <label class="chk"><input id="highlight_show_user" type="checkbox" checked onchange="saveStyle()" /> Kullanici adini goster</label>
+              <label>Oto Gizle (sn, 0=manuel) <span id="hlAhVal">0s</span></label>
+              <input id="highlight_auto_hide_secs" type="range" min="0" max="60" step="5" value="0" />
+            </div>
+            <div data-wg="poll">
+              <label>Anket Baslik Etiketi</label>
+              <input id="poll_title" type="text" value="CANLI ANKET" onchange="saveStyle()" />
+              <label class="chk"><input id="poll_show_votes" type="checkbox" checked onchange="saveStyle()" /> Oy sayisini goster</label>
+              <label class="chk"><input id="poll_show_timer" type="checkbox" checked onchange="saveStyle()" /> Geri sayimi goster</label>
+            </div>
+            <div data-wg="goal">
+              <label class="chk"><input id="goal_show_title" type="checkbox" checked onchange="saveStyle()" /> Hedef basligini goster</label>
+              <label class="chk"><input id="goal_show_percent" type="checkbox" checked onchange="saveStyle()" /> Yuzde goster (%)</label>
+              <label class="chk"><input id="goal_auto_raise" type="checkbox" onchange="saveStyle()" /> Dolunca hedefi otomatik yukselt</label>
+              <label>Cubuk Kalinligi <span id="gbhVal">8px</span></label>
+              <input id="goal_bar_height" type="range" min="4" max="24" value="8" />
+            </div>
+            <div data-wg="latest">
+              <label>Baslik Etiketi</label>
+              <input id="latest_title" type="text" value="SON ETKILESIMLER" onchange="saveStyle()" />
+              <label>Duzen</label>
+              <select id="latest_layout" onchange="saveStyle()"><option value="stack">Alt Alta</option><option value="row">Yan Yana</option></select>
+              <label class="chk"><input id="latest_show_follower" type="checkbox" checked onchange="saveStyle()" /> Son takipciyi goster</label>
+              <label class="chk"><input id="latest_show_sub" type="checkbox" checked onchange="saveStyle()" /> Son aboneyi goster</label>
+              <label class="chk"><input id="latest_show_gifter" type="checkbox" checked onchange="saveStyle()" /> Son hediyeyi goster</label>
+            </div>
+            <div data-wg="feed">
+              <label>Baslik Etiketi</label>
+              <input id="feed_title" type="text" value="SON OLAYLAR" onchange="saveStyle()" />
+              <label class="chk"><input id="feed_show_header" type="checkbox" checked onchange="saveStyle()" /> Basligi goster</label>
+              <label>Maks Olay Sayisi <span id="fmaxVal">8</span></label>
+              <input id="feed_max_items" type="range" min="2" max="15" value="8" />
+            </div>
+            <div data-wg="ticker">
+              <label>Kayma Hizi (sn) <span id="tksVal">24s</span></label>
+              <input id="ticker_speed_secs" type="range" min="8" max="60" value="24" />
+              <label>Ayirici Karakter</label>
+              <select id="ticker_separator" onchange="saveStyle()"><option value="•">•</option><option value="|">|</option><option value="—">—</option><option value="/">/</option></select>
+            </div>
+            <div data-wg="counter">
+              <label>Baslik Etiketi</label>
+              <input id="counter_title" type="text" value="SAYACLAR" onchange="saveStyle()" />
+              <label class="chk"><input id="counter_show_viewers" type="checkbox" checked onchange="saveStyle()" /> Izleyici</label>
+              <label class="chk"><input id="counter_show_followers" type="checkbox" checked onchange="saveStyle()" /> Takipci</label>
+              <label class="chk"><input id="counter_show_subs" type="checkbox" checked onchange="saveStyle()" /> Abone</label>
+              <label class="chk"><input id="counter_show_deaths" type="checkbox" checked onchange="saveStyle()" /> Olum</label>
+              <label class="chk"><input id="counter_show_wl" type="checkbox" checked onchange="saveStyle()" /> W/L (Win/Loss)</label>
+            </div>
+            <div data-wg="timer">
+              <label class="chk"><input id="timer_show_label" type="checkbox" checked onchange="saveStyle()" /> Basligi goster</label>
+              <label class="chk"><input id="timer_show_badge" type="checkbox" checked onchange="saveStyle()" /> Durum rozetini goster</label>
+              <label>Sayac Boyutu Carpani <span id="tfsVal">1.0x</span></label>
+              <input id="timer_font_scale" type="range" min="0.6" max="2.2" step="0.1" value="1.0" />
+            </div>
+            <div data-wg="emote-wall">
+              <label>Emote Boyutu <span id="emsVal">40px</span></label>
+              <input id="emote_size_px" type="range" min="20" max="96" value="40" />
+              <label>Yukselme Suresi (sn) <span id="emspdVal">3.6s</span></label>
+              <input id="emote_speed_secs" type="range" min="1.5" max="8.0" step="0.2" value="3.6" />
+              <label>Ayni Anda Maks Emote <span id="emmaxVal">18</span></label>
+              <input id="emote_max_count" type="range" min="5" max="40" value="18" />
+            </div>
+          </div>
+
+          <div style="margin-top:12px"><button class="btn primary" style="width:100%" onclick="saveStyle()">Secili Overlay'e Uygula</button></div>
         </div>
         <div style="display:flex;flex-direction:column;gap:12px">
           <div class="card">
@@ -2194,88 +2513,235 @@ const STUDIO_HTML: &str = r##"<!doctype html>
   ).join("");
 
   let styleCache = { style: null, per_widget: {} };
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = String(v); };
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  const getVal = (id, d) => { const el = document.getElementById(id); return el ? el.value : d; };
+  const getNum = (id, d) => { const n = parseFloat(getVal(id, String(d))); return isNaN(n) ? d : n; };
+  const getInt = (id, d) => { const n = parseInt(getVal(id, String(d)), 10); return isNaN(n) ? d : n; };
+  const getChk = (id, d) => { const el = document.getElementById(id); return el ? el.checked : d; };
+
+  function updateWidgetPanelVisibility(target) {
+    document.querySelectorAll("#wgPanel [data-wg]").forEach((el) => {
+      const wg = el.getAttribute("data-wg");
+      const show = target === "all" || wg === target || (target === "alert" && wg === "donation") || (target === "alert-banner" && wg === "donation");
+      el.style.display = show ? "" : "none";
+    });
+    const pill = document.getElementById("ovStatusPill");
+    if (pill) {
+      if (target === "all") pill.textContent = "Genel";
+      else if (styleCache.per_widget && styleCache.per_widget[target]) pill.textContent = "Ozel Ayar";
+      else pill.textContent = "Varsayilan";
+    }
+  }
+  function updateStyleLabels() {
+    setTxt("accentVal", getVal("accent", "#E07A4F"));
+    setTxt("opVal", Math.round(getNum("bg_opacity", 0.92) * 100) + "%");
+    setTxt("bwVal", getInt("border_width", 1) + "px");
+    setTxt("blurVal", getInt("blur_px", 14) + "px");
+    setTxt("fsVal", getInt("font_size", 18) + "px");
+    setTxt("szVal", getInt("size_pct", 100) + "%");
+    setTxt("radVal", getInt("radius", 18) + "px");
+    setTxt("padVal", getInt("padding_px", 18) + "px");
+    const mw = getInt("max_width_px", 0);
+    setTxt("mwVal", mw > 0 ? mw + "px" : "Oto");
+    setTxt("oxVal", getInt("offset_x", 0) + "px");
+    setTxt("oyVal", getInt("offset_y", 0) + "px");
+    setTxt("durVal", getInt("alert_duration_secs", 5) + "s");
+    setTxt("ttsAhVal", getInt("tts_auto_hide_secs", 0) + "s");
+    setTxt("chatHideVal", getInt("chat_hide_secs", 25) + "s");
+    setTxt("chatMaxVal", String(getInt("chat_max_msgs", 12)));
+    setTxt("hlAhVal", getInt("highlight_auto_hide_secs", 0) + "s");
+    setTxt("gbhVal", getInt("goal_bar_height", 8) + "px");
+    setTxt("fmaxVal", String(getInt("feed_max_items", 8)));
+    setTxt("tksVal", getInt("ticker_speed_secs", 24) + "s");
+    setTxt("tfsVal", getNum("timer_font_scale", 1.0).toFixed(1) + "x");
+    setTxt("emsVal", getInt("emote_size_px", 40) + "px");
+    setTxt("emspdVal", getNum("emote_speed_secs", 3.6).toFixed(1) + "s");
+    setTxt("emmaxVal", String(getInt("emote_max_count", 18)));
+  }
   function fillStyleForm(s) {
     if (!s) return;
-    if (s.preset) document.getElementById("preset").value = s.preset;
-    if (s.accent) { document.getElementById("accent").value = s.accent; document.getElementById("accentVal").textContent = s.accent; }
-    if (s.text_color) document.getElementById("text_color").value = s.text_color;
-    if (typeof s.bg_opacity === "number") { document.getElementById("bg_opacity").value = s.bg_opacity; document.getElementById("opVal").textContent = Math.round(s.bg_opacity * 100) + "%"; }
-    if (s.font) document.getElementById("font").value = s.font;
-    if (s.font_size) { document.getElementById("font_size").value = s.font_size; document.getElementById("fsVal").textContent = s.font_size + "px"; }
-    if (s.size_pct) { document.getElementById("size_pct").value = s.size_pct; document.getElementById("szVal").textContent = s.size_pct + "%"; }
-    if (typeof s.radius === "number") { document.getElementById("radius").value = s.radius; document.getElementById("radVal").textContent = s.radius + "px"; }
-    if (s.position) document.getElementById("position").value = s.position;
-    if (s.animation) document.getElementById("animation").value = s.animation;
-    if (s.anim_dir) document.getElementById("anim_dir").value = s.anim_dir;
-    if (s.alert_duration_secs) { document.getElementById("alert_duration_secs").value = s.alert_duration_secs; document.getElementById("durVal").textContent = s.alert_duration_secs + "s"; }
-    if (typeof s.chat_hide_secs === "number") { document.getElementById("chat_hide_secs").value = s.chat_hide_secs; document.getElementById("chatHideVal").textContent = s.chat_hide_secs + "s"; }
-    if (s.chat_max_msgs) { document.getElementById("chat_max_msgs").value = s.chat_max_msgs; document.getElementById("chatMaxVal").textContent = s.chat_max_msgs; }
-    document.getElementById("chat_show_time").checked = !!s.chat_show_time;
+    setVal("preset", s.preset || "clean");
+    setVal("accent", s.accent || "#E07A4F");
+    setVal("text_color", s.text_color || "#F2EFE9");
+    setVal("bg_color", s.bg_color || "#171715");
+    setVal("bg_opacity", s.bg_opacity ?? 0.92);
+    setVal("border_width", s.border_width ?? 1);
+    setVal("blur_px", s.blur_px ?? 14);
+    setChk("shadow", s.shadow !== false);
+    setVal("font", s.font || "Plus Jakarta Sans");
+    setVal("font_size", s.font_size ?? 18);
+    setVal("font_weight", s.font_weight ?? 500);
+    setChk("uppercase", !!s.uppercase);
+    setVal("size_pct", s.size_pct ?? 100);
+    setVal("radius", s.radius ?? 18);
+    setVal("padding_px", s.padding_px ?? 18);
+    setVal("max_width_px", s.max_width_px ?? 0);
+    setVal("position", s.position || "bottom-left");
+    setVal("offset_x", s.offset_x ?? 0);
+    setVal("offset_y", s.offset_y ?? 0);
+    setVal("animation", s.animation || "on");
+    setVal("anim_dir", s.anim_dir || "up");
+    setVal("alert_duration_secs", s.alert_duration_secs ?? 5);
+    setChk("show_popup", s.show_popup !== false);
+    setChk("alert_show_label", s.alert_show_label !== false);
+    setVal("donation_title", s.donation_title || "BAGIS");
+    setChk("donation_show_amount", s.donation_show_amount !== false);
+    setChk("donation_show_message", s.donation_show_message !== false);
+    setChk("banner_full_width", !!s.banner_full_width);
+    setChk("banner_show_pill", s.banner_show_pill !== false);
+    setVal("highlight_badge_text", s.highlight_badge_text || "ONE CIKAN MESAJ");
+    setChk("highlight_show_user", s.highlight_show_user !== false);
+    setVal("highlight_auto_hide_secs", s.highlight_auto_hide_secs ?? 0);
+    setVal("tts_title", s.tts_title || "CANLI TTS");
+    setChk("tts_show_header", s.tts_show_header !== false);
+    setVal("tts_auto_hide_secs", s.tts_auto_hide_secs ?? 0);
+    setVal("chat_title", s.chat_title || "SOHBET");
+    setChk("chat_show_header", s.chat_show_header !== false);
+    setVal("chat_hide_secs", s.chat_hide_secs ?? 25);
+    setVal("chat_max_msgs", s.chat_max_msgs ?? 12);
+    setChk("chat_show_time", !!s.chat_show_time);
+    setVal("poll_title", s.poll_title || "CANLI ANKET");
+    setChk("poll_show_votes", s.poll_show_votes !== false);
+    setChk("poll_show_timer", s.poll_show_timer !== false);
+    setChk("goal_show_title", s.goal_show_title !== false);
+    setChk("goal_show_percent", s.goal_show_percent !== false);
+    setChk("goal_auto_raise", !!s.goal_auto_raise);
+    setVal("goal_bar_height", s.goal_bar_height ?? 8);
+    setVal("latest_title", s.latest_title || "SON ETKILESIMLER");
+    setVal("latest_layout", s.latest_layout || "stack");
+    setChk("latest_show_follower", s.latest_show_follower !== false);
+    setChk("latest_show_sub", s.latest_show_sub !== false);
+    setChk("latest_show_gifter", s.latest_show_gifter !== false);
+    setVal("feed_title", s.feed_title || "SON OLAYLAR");
+    setChk("feed_show_header", s.feed_show_header !== false);
+    setVal("feed_max_items", s.feed_max_items ?? 8);
+    setVal("ticker_speed_secs", s.ticker_speed_secs ?? 24);
+    setVal("ticker_separator", s.ticker_separator || "•");
+    setVal("counter_title", s.counter_title || "SAYACLAR");
+    setChk("counter_show_viewers", s.counter_show_viewers !== false);
+    setChk("counter_show_followers", s.counter_show_followers !== false);
+    setChk("counter_show_subs", s.counter_show_subs !== false);
+    setChk("counter_show_deaths", s.counter_show_deaths !== false);
+    setChk("counter_show_wl", s.counter_show_wl !== false);
+    setChk("timer_show_label", s.timer_show_label !== false);
+    setChk("timer_show_badge", s.timer_show_badge !== false);
+    setVal("timer_font_scale", s.timer_font_scale ?? 1.0);
+    setVal("emote_size_px", s.emote_size_px ?? 40);
+    setVal("emote_speed_secs", s.emote_speed_secs ?? 3.6);
+    setVal("emote_max_count", s.emote_max_count ?? 18);
+    updateStyleLabels();
   }
   function loadStyleCache() {
     fetch("/api/state").then((r) => r.json()).then((st) => {
       styleCache = { style: st.style || {}, per_widget: st.per_widget || {} };
-      const t = document.getElementById("editTarget").value;
+      const t = getVal("editTarget", "all");
+      updateWidgetPanelVisibility(t);
       fillStyleForm(t !== "all" && styleCache.per_widget[t] ? styleCache.per_widget[t] : styleCache.style);
     }).catch(() => {});
   }
   function onSelectEditTarget() {
-    const t = document.getElementById("editTarget").value;
+    const t = getVal("editTarget", "all");
     const route = t === "all" ? "/" : `/${t}`;
     document.getElementById("previewRoute").value = route;
     document.getElementById("pv").src = route;
+    updateWidgetPanelVisibility(t);
     fillStyleForm(t !== "all" && styleCache.per_widget[t] ? styleCache.per_widget[t] : styleCache.style);
   }
   function resetWidgetStyle() {
-    const t = document.getElementById("editTarget").value;
+    const t = getVal("editTarget", "all");
     if (t === "all") return;
     fetch("/api/style", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ widget: t, reset: true }) })
-      .then(() => { delete styleCache.per_widget[t]; fillStyleForm(styleCache.style); });
+      .then(() => { delete styleCache.per_widget[t]; updateWidgetPanelVisibility(t); fillStyleForm(styleCache.style); });
   }
   function readStyle() {
     return {
-      widget: document.getElementById("editTarget").value,
-      preset: document.getElementById("preset").value,
-      accent: document.getElementById("accent").value,
-      text_color: document.getElementById("text_color").value,
-      bg_color: "#171715",
-      bg_opacity: parseFloat(document.getElementById("bg_opacity").value),
-      font: document.getElementById("font").value,
-      font_size: parseInt(document.getElementById("font_size").value, 10),
-      size_pct: parseInt(document.getElementById("size_pct").value, 10),
-      radius: parseInt(document.getElementById("radius").value, 10),
-      position: document.getElementById("position").value,
-      animation: document.getElementById("animation").value,
-      anim_dir: document.getElementById("anim_dir").value,
-      alert_duration_secs: parseInt(document.getElementById("alert_duration_secs").value, 10),
-      chat_hide_secs: parseInt(document.getElementById("chat_hide_secs").value, 10),
-      chat_max_msgs: parseInt(document.getElementById("chat_max_msgs").value, 10),
-      chat_show_time: document.getElementById("chat_show_time").checked,
-      goal_auto_raise: false,
-      goal_show_percent: true,
-      show_popup: true,
+      widget: getVal("editTarget", "all"),
+      preset: getVal("preset", "clean"),
+      accent: getVal("accent", "#E07A4F"),
+      text_color: getVal("text_color", "#F2EFE9"),
+      bg_color: getVal("bg_color", "#171715"),
+      bg_opacity: getNum("bg_opacity", 0.92),
+      border_width: getInt("border_width", 1),
+      blur_px: getInt("blur_px", 14),
+      shadow: getChk("shadow", true),
+      font: getVal("font", "Plus Jakarta Sans"),
+      font_size: getInt("font_size", 18),
+      font_weight: getInt("font_weight", 500),
+      uppercase: getChk("uppercase", false),
+      size_pct: getInt("size_pct", 100),
+      radius: getInt("radius", 18),
+      padding_px: getInt("padding_px", 18),
+      max_width_px: getInt("max_width_px", 0),
+      position: getVal("position", "bottom-left"),
+      offset_x: getInt("offset_x", 0),
+      offset_y: getInt("offset_y", 0),
+      animation: getVal("animation", "on"),
+      anim_dir: getVal("anim_dir", "up"),
+      alert_duration_secs: getInt("alert_duration_secs", 5),
+      show_popup: getChk("show_popup", true),
+      alert_show_label: getChk("alert_show_label", true),
+      donation_title: getVal("donation_title", "BAGIS"),
+      donation_show_amount: getChk("donation_show_amount", true),
+      donation_show_message: getChk("donation_show_message", true),
+      banner_full_width: getChk("banner_full_width", false),
+      banner_show_pill: getChk("banner_show_pill", true),
+      highlight_badge_text: getVal("highlight_badge_text", "ONE CIKAN MESAJ"),
+      highlight_show_user: getChk("highlight_show_user", true),
+      highlight_auto_hide_secs: getInt("highlight_auto_hide_secs", 0),
+      tts_title: getVal("tts_title", "CANLI TTS"),
+      tts_show_header: getChk("tts_show_header", true),
+      tts_auto_hide_secs: getInt("tts_auto_hide_secs", 0),
+      chat_title: getVal("chat_title", "SOHBET"),
+      chat_show_header: getChk("chat_show_header", true),
+      chat_hide_secs: getInt("chat_hide_secs", 25),
+      chat_max_msgs: getInt("chat_max_msgs", 12),
+      chat_show_time: getChk("chat_show_time", false),
+      poll_title: getVal("poll_title", "CANLI ANKET"),
+      poll_show_votes: getChk("poll_show_votes", true),
+      poll_show_timer: getChk("poll_show_timer", true),
+      goal_show_title: getChk("goal_show_title", true),
+      goal_show_percent: getChk("goal_show_percent", true),
+      goal_auto_raise: getChk("goal_auto_raise", false),
+      goal_bar_height: getInt("goal_bar_height", 8),
+      latest_title: getVal("latest_title", "SON ETKILESIMLER"),
+      latest_layout: getVal("latest_layout", "stack"),
+      latest_show_follower: getChk("latest_show_follower", true),
+      latest_show_sub: getChk("latest_show_sub", true),
+      latest_show_gifter: getChk("latest_show_gifter", true),
+      feed_title: getVal("feed_title", "SON OLAYLAR"),
+      feed_show_header: getChk("feed_show_header", true),
+      feed_max_items: getInt("feed_max_items", 8),
+      ticker_speed_secs: getInt("ticker_speed_secs", 24),
+      ticker_separator: getVal("ticker_separator", "•"),
+      counter_title: getVal("counter_title", "SAYACLAR"),
+      counter_show_viewers: getChk("counter_show_viewers", true),
+      counter_show_followers: getChk("counter_show_followers", true),
+      counter_show_subs: getChk("counter_show_subs", true),
+      counter_show_deaths: getChk("counter_show_deaths", true),
+      counter_show_wl: getChk("counter_show_wl", true),
+      timer_show_label: getChk("timer_show_label", true),
+      timer_show_badge: getChk("timer_show_badge", true),
+      timer_font_scale: getNum("timer_font_scale", 1.0),
+      emote_size_px: getInt("emote_size_px", 40),
+      emote_speed_secs: getNum("emote_speed_secs", 3.6),
+      emote_max_count: getInt("emote_max_count", 18),
     };
   }
-  ["accent","bg_opacity","font_size","size_pct","radius","alert_duration_secs","chat_hide_secs","chat_max_msgs"].forEach((id) => {
-    document.getElementById(id).addEventListener("input", () => {
-      document.getElementById("accentVal").textContent = document.getElementById("accent").value;
-      document.getElementById("opVal").textContent = Math.round(document.getElementById("bg_opacity").value * 100) + "%";
-      document.getElementById("fsVal").textContent = document.getElementById("font_size").value + "px";
-      document.getElementById("szVal").textContent = document.getElementById("size_pct").value + "%";
-      document.getElementById("radVal").textContent = document.getElementById("radius").value + "px";
-      document.getElementById("durVal").textContent = document.getElementById("alert_duration_secs").value + "s";
-      document.getElementById("chatHideVal").textContent = document.getElementById("chat_hide_secs").value + "s";
-      document.getElementById("chatMaxVal").textContent = document.getElementById("chat_max_msgs").value;
-      saveStyle();
-    });
+  ["accent","text_color","bg_color","bg_opacity","border_width","blur_px","font_size","size_pct","radius","padding_px","max_width_px","offset_x","offset_y","alert_duration_secs","tts_auto_hide_secs","chat_hide_secs","chat_max_msgs","highlight_auto_hide_secs","goal_bar_height","feed_max_items","ticker_speed_secs","timer_font_scale","emote_size_px","emote_speed_secs","emote_max_count"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("input", () => { updateStyleLabels(); saveStyle(); });
   });
-  ["preset","text_color","font","position","animation","anim_dir"].forEach((id) => {
-    document.getElementById(id).addEventListener("change", saveStyle);
+  ["preset","font","font_weight","position","animation","anim_dir"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", saveStyle);
   });
   function saveStyle() {
     const payload = readStyle();
     if (payload.widget && payload.widget !== "all") styleCache.per_widget[payload.widget] = payload;
     else styleCache.style = payload;
+    updateWidgetPanelVisibility(payload.widget || "all");
     fetch("/api/style", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   }
   loadStyleCache();
@@ -2366,7 +2832,11 @@ pub async fn run_overlay_server(
                 ev = snap_rx.recv() => {
                     if let Ok(e) = ev {
                         let mut st = snap_ref.lock().unwrap();
-                        if let Some(s) = e.style { st.style = s; }
+                        if let Some(s) = e.style {
+                            if e.tag.as_deref().is_none_or(|t| t.is_empty() || t == "all") {
+                                st.style = s;
+                            }
+                        }
                         if let Some(g) = e.goal { st.goal = Some(g); }
                         if let Some(p) = e.poll { st.poll = Some(p); }
                         if let Some(c) = e.counters { st.counters = c; }
@@ -2826,6 +3296,20 @@ mod tests {
         assert_eq!(s.accent, "#E07A4F");
         assert_eq!(s.position, "bottom-left");
         assert!((0.0..=1.0).contains(&s.bg_opacity));
+    }
+
+    #[test]
+    fn overlay_style_deserializes_partial_legacy_json() {
+        let legacy = r##"{"accent":"#00FF00","chat_hide_secs":15}"##;
+        let s: OverlayStyle = serde_json::from_str(legacy).expect("legacy json");
+        assert_eq!(s.accent, "#00FF00");
+        assert_eq!(s.chat_hide_secs, 15);
+        assert_eq!(s.border_width, 1);
+        assert_eq!(s.blur_px, 14);
+        assert!(s.shadow);
+        assert_eq!(s.tts_title, "CANLI TTS");
+        assert_eq!(s.ticker_speed_secs, 24);
+        assert_eq!(s.emote_max_count, 18);
     }
 
     #[test]
