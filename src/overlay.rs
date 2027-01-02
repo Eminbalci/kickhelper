@@ -1046,6 +1046,8 @@ const STUDIO_HTML: &str = r##"<!doctype html>
   .meter { height: 6px; background: var(--bg-subtle); border-radius: var(--radius-pill); overflow: hidden; margin-top: 4px; }
   .meter > div { height: 100%; background: var(--accent); width: 0%; transition: width 0.15s; border-radius: var(--radius-pill); }
   .status { font-family: var(--font-mono); font-size: 11px; color: var(--accent); min-height: 16px; }
+  .hint { font-size: 11.5px; color: var(--text-muted); line-height: 1.45; margin: -6px 0 12px; }
+  .hint-top { font-size: 11.5px; color: var(--text-muted); line-height: 1.45; margin: 2px 0 10px; }
   @media (max-width: 960px) {
     body { grid-template-columns: 1fr; height: auto; }
     nav { border-right: 0; border-bottom: 1px solid var(--border-hairline); }
@@ -1081,6 +1083,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
         <div style="display:flex;flex-direction:column;gap:12px">
           <div class="card">
             <h2>Kick Baglantisi</h2>
+            <p class="hint">Sohbetini dinleyecegin ana Kick kanalini bagla. Cloudflare engeli olursa Chatroom ID gir.</p>
             <label>Kanal Adi (slug)</label>
             <input id="chSlug" type="text" placeholder="baygorunmez" />
             <label>Chatroom ID</label>
@@ -1097,6 +1100,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
               <h2 style="margin:0">Ortak Yayin TTS (Coklu Kanal)</h2>
               <span class="pill" id="costreamBadge">Kapali</span>
             </div>
+            <p class="hint-top">Birlikte yayin yaptigin arkadaslarinin Kick chat mesajlarini da ayni sesle okutur (en fazla 5 kanal).</p>
             <label class="chk"><input id="chkCostream" type="checkbox" /> Ortak yayin TTS aktif (en fazla 5 kanal)</label>
             <label class="chk"><input id="chkCostreamPrefix" type="checkbox" checked /> Okurken kanal adini soyle</label>
             <label>Partner Kick Kanallari (virgulle slug veya ID)</label>
@@ -1108,6 +1112,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
           </div>
           <div class="card">
             <h2>TTS &amp; Ses Ayarlari</h2>
+            <p class="hint">Konusma hizini, ses seviyesini, silinen mesaj bekleme suresini ve hangi rollerin okunacagini ayarla.</p>
             <label>Ses Seviyesi <span id="volVal">100%</span></label>
             <input id="ttsVol" type="range" min="0" max="2" step="0.05" value="1" oninput="syncTts()" />
             <label>Konusma Hizi <span id="spdVal">1.00x</span></label>
@@ -1138,6 +1143,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
           </div>
           <div class="card">
             <h2>Filtreler &amp; Hizli Test</h2>
+            <p class="hint">Istenmeyen kelimeleri veya bot/troll kullanicilari sessize al, asagidan anlik ses testi yap.</p>
             <label>Yasakli Kelimeler (virgulle)</label>
             <input id="bannedWords" type="text" placeholder="kelime1, kelime2" onchange="pushPatch({banned_words:this.value})" />
             <label>Kara Liste Kullanicilar (virgulle)</label>
@@ -1152,6 +1158,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <h2 style="margin:0">Canli Chat &amp; TTS Akisi</h2>
             <span class="pill" id="liveBadge">Hazir</span>
           </div>
+          <p class="hint-top">Su an okunan mesaji ve Kick sohbetinden (ana + ortak yayin) dusen canli akisi gosterir.</p>
           <div id="nowSpeaking" class="fmsg" style="border-color:var(--accent);margin-bottom:10px">Sessiz — mesaj bekleniyor</div>
           <div id="chatFeed" class="feed"></div>
         </div>
@@ -1163,6 +1170,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       <div class="gridEq">
         <div class="card">
           <h2>Klip Buffer &amp; Kayit</h2>
+          <p class="hint">Son X saniyeyi RAM'de surekli tutar; tusla, chat komutuyla veya sesle aninda klip kaydeder.</p>
           <div class="row">
             <button class="btn primary" id="btnBufStart" onclick="apiAction({action:'clip_start'})">Buffer Baslat</button>
             <button class="btn danger" id="btnBufStop" onclick="apiAction({action:'clip_stop'})">Buffer Durdur</button>
@@ -1199,6 +1207,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
         <div style="display:flex;flex-direction:column;gap:14px">
           <div class="card">
             <h2>Otomatik Klip Tetikleyicileri</h2>
+            <p class="hint">Yuksek ses, kahkaha, oyun/Discord sesi, !klip komutu veya belirli araliklarla otomatik klip alir.</p>
             <label class="chk"><input id="chkChatClip" type="checkbox" onchange="pushPatch({clip_on_chat_command:this.checked})" /> Chate 'klip al' / '!klip' yazilinca klip al</label>
             <label class="chk"><input id="chkSndClip" type="checkbox" onchange="pushPatch({clip_sound_enabled:this.checked})" /> Yuksek seste otomatik klip al</label>
             <label>Ses Esigi <span id="sndThrVal">0.65</span></label>
@@ -1216,6 +1225,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
           </div>
           <div class="card">
             <h2>OBS WebSocket &amp; Replay Buffer</h2>
+            <p class="hint">OBS'e baglanip Replay Buffer kaydi alir, sahne degistirir ve yeni klipleri otomatik 9:16 Shorts yapar.</p>
             <label class="chk"><input id="chkObsEn" type="checkbox" onchange="pushPatch({obs_ws_enabled:this.checked})" /> Klipleri dogrudan OBS Replay Buffer ile kaydet</label>
             <div class="row">
               <div style="width:110px"><label>Port</label><input id="obsPort" type="number" value="4455" onchange="pushPatch({obs_ws_port:parseInt(this.value,10)||4455})" /></div>
@@ -1243,6 +1253,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       <div class="grid2">
         <div class="card">
           <h2>Look (Ortak Gorunum)</h2>
+          <p class="hint">Buradaki tema, renk, font ve konum ayarlari tum OBS overlay widget'larina aninda uygulanir.</p>
           <label>Stil Sablonu</label>
           <select id="preset">
             <option value="clean">Clean</option><option value="glass">Glass</option><option value="bare">Bare</option><option value="block">Block</option><option value="pill">Pill</option>
@@ -1312,6 +1323,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       <div class="gridEq">
         <div class="card">
           <h2>Hizli Yayin Yonetimi (Kick API)</h2>
+          <p class="hint">Kick OAuth bagliyken yayin oyununu/basligini degistirir, ban/timeout atar veya sohbete mesaj gonderir.</p>
           <label>Oyun / Kategori Degistir</label>
           <div class="row">
             <input id="modGame" type="text" placeholder="Minecraft" style="flex:1" />
@@ -1338,6 +1350,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
         </div>
         <div class="card">
           <h2>Hedef Cubugu &amp; Subathon Sayaci</h2>
+          <p class="hint">/goal ve /timer overlay'lerini gunceller; takipci sayisini Kick kanalindan tek tikla ceker.</p>
           <label>Hedef Basligi</label>
           <input id="goalTitle" type="text" value="TAKIPCI HEDEFI" onchange="pushPatch({goal_title:this.value})" />
           <div class="row" style="margin-top:8px">
@@ -1354,6 +1367,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <button class="btn danger" onclick="timerCmd({remaining_secs:3600,running:false})">Sifirla</button>
           </div>
           <h2 style="margin-top:16px">Buyume &amp; Soundboard</h2>
+          <p class="hint">Hype algilama, !zar/!anket mini oyunlari ve chat uzerinden !ses calmak icin soundboard klasoru ayarlari.</p>
           <label class="chk"><input id="chkHype" type="checkbox" onchange="pushPatch({hype_enabled:this.checked})" /> Hype dedektoru</label>
           <label class="chk"><input id="chkGames" type="checkbox" onchange="pushPatch({minigames_enabled:this.checked})" /> Mini oyunlar (!zar, !anket)</label>
           <label class="chk"><input id="chkSbChat" type="checkbox" onchange="pushPatch({soundboard_chat_enabled:this.checked})" /> Soundboard chat tetikleme (!ses)</label>
@@ -1367,6 +1381,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <h2 style="margin:0">Bagis Webhook API (JSON)</h2>
             <span class="pill">Aktif</span>
           </div>
+          <p class="hint-top">Dis uygulamadan (MacroDroid, bot vb.) asagidaki JSON'u POST ederek /donation overlay'i, ses efekti ve TTS'i tetikle.</p>
           <label>Endpoint</label>
           <input type="text" readonly value="POST http://127.0.0.1:8790/api/donation" />
           <label>Header</label>
@@ -1381,6 +1396,14 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <button class="btn primary" onclick="navigator.clipboard.writeText(document.getElementById('donJsonBox').value);document.getElementById('revStatus').textContent='JSON kopyalandi.'">JSON Kopyala</button>
             <button class="btn" onclick="testDonation()">Test Bagis</button>
           </div>
+          <label style="margin-top:12px">TTS Sablonu (mesajli)</label>
+          <input id="donTplMsg" type="text" value="{sender}, {amount} gönderdi: {message}" onchange="pushPatch({donation_tts_template:this.value})" />
+          <label>TTS Sablonu (mesajsiz)</label>
+          <input id="donTplEmpty" type="text" value="{sender}, {amount} gönderdi. Teşekkürler!" onchange="pushPatch({donation_tts_no_msg_template:this.value})" />
+          <label>Bagis Ses Dosyasi (tam yol veya !soundboard)</label>
+          <input id="donSfx" type="text" placeholder="ornek: C:\ses\bagis.mp3 veya !bagis" onchange="pushPatch({donation_sfx_file:this.value})" />
+          <label>Ses -> TTS Gecikmesi <span id="donSfxDlyVal">0.0s</span></label>
+          <input id="donSfxDly" type="range" min="0" max="10" step="0.5" value="0" oninput="document.getElementById('donSfxDlyVal').textContent=parseFloat(this.value).toFixed(1)+'s'" onchange="pushPatch({donation_sfx_delay_secs:parseFloat(this.value)})" />
           <div id="revStatus" class="status" style="margin-top:6px"></div>
           <div style="font-size:11px;color:var(--text-muted);margin-top:6px">Not: message alani opsiyoneldir. Bos birakirsan sadece gonderen + tutar ekrana cikar ve TTS ile okunur.</div>
         </div>
@@ -1389,6 +1412,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <h2 style="margin:0">Kick OAuth &amp; Bot Ayarlari</h2>
             <span class="pill" id="oauthCardBadge">Yukleniyor...</span>
           </div>
+          <p class="hint-top">Moderasyon, baslik/oyun guncelleme ve chate otomatik yanit icin Kick Developer hesabinla giris yap.</p>
           <div class="row" style="margin-bottom:10px">
             <button class="btn primary" onclick="apiAction({action:'oauth_login'})">Kick ile Giris Yap</button>
             <button class="btn" onclick="apiAction({action:'refresh_token'})">Token Yenile</button>
@@ -1403,6 +1427,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
           <label class="chk"><input id="chkBotClip" type="checkbox" onchange="pushPatch({chat_bot_reply_clips:this.checked})" /> Klip alinca chate yaz</label>
           <label class="chk"><input id="chkBotPoll" type="checkbox" onchange="pushPatch({chat_bot_reply_polls:this.checked})" /> Anket acinca chate yaz</label>
           <h2 style="margin-top:16px">Sistem</h2>
+          <p class="hint">Programin sistem tepsisinde sessiz calismasini ve Windows acilisinda otomatik baslamasini yonet.</p>
           <label class="chk"><input id="chkTray" type="checkbox" onchange="pushPatch({minimize_to_tray:this.checked})" /> Sistem tepsisinde calis</label>
           <label class="chk"><input id="chkAutostart" type="checkbox" onchange="apiAction({action:'set_autostart',muted:this.checked})" /> Windows acilisinda otomatik baslat</label>
         </div>
@@ -1548,6 +1573,13 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       if (typeof ex.vip_speed_mult === "number") { document.getElementById("vipSpd").value = ex.vip_speed_mult; document.getElementById("vipVal").textContent = ex.vip_speed_mult.toFixed(2) + "x"; }
       if (typeof ex.ducking_level === "number") { document.getElementById("duckLvl").value = ex.ducking_level; document.getElementById("duckLvlVal").textContent = Math.round(ex.ducking_level * 100) + "%"; }
       document.getElementById("chkAlerts").checked = ex.alerts_enabled !== false;
+      if (ex.donation_tts_template) document.getElementById("donTplMsg").value = ex.donation_tts_template;
+      if (ex.donation_tts_no_msg_template) document.getElementById("donTplEmpty").value = ex.donation_tts_no_msg_template;
+      if (ex.donation_sfx_file) document.getElementById("donSfx").value = ex.donation_sfx_file;
+      if (typeof ex.donation_sfx_delay_secs === "number") {
+        document.getElementById("donSfxDly").value = ex.donation_sfx_delay_secs;
+        document.getElementById("donSfxDlyVal").textContent = ex.donation_sfx_delay_secs.toFixed(1) + "s";
+      }
       document.getElementById("chkCostream").checked = !!ex.costream_enabled;
       document.getElementById("chkCostreamPrefix").checked = ex.costream_prefix !== false;
       if (ex.costream_channels) document.getElementById("costreamChannels").value = ex.costream_channels;
@@ -1887,7 +1919,11 @@ pub async fn run_overlay_server(
                             read_username: None,
                             greeter_enabled: None,
                             ducking_enabled: None,
-                            settings: serde_json::Value::Null,
+                            settings: serde_json::json!({
+                                "sender": sender,
+                                "amount": amount,
+                                "message": message,
+                            }),
                         });
                         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
                     } else if method == "POST" && path == "/api/test" {

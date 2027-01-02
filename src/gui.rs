@@ -196,6 +196,10 @@ struct LiveSettings {
     alerts_enabled: bool,
     follow_alert: AlertActionConfig,
     sub_alert: AlertActionConfig,
+    donation_tts_template: String,
+    donation_tts_no_msg_template: String,
+    donation_sfx_file: String,
+    donation_sfx_delay_secs: f32,
     greeter_enabled: bool,
     minigames_enabled: bool,
     poll_separator: String,
@@ -359,6 +363,10 @@ struct SavedSession {
     // Growth settings
     follow_alert: AlertActionConfig,
     sub_alert: AlertActionConfig,
+    donation_tts_template: String,
+    donation_tts_no_msg_template: String,
+    donation_sfx_file: String,
+    donation_sfx_delay_secs: f32,
     greeter_enabled: bool,
     minigames_enabled: bool,
     poll_separator: String,
@@ -458,6 +466,10 @@ impl Default for SavedSession {
                 play_mode: "once".to_string(),
                 delay_secs: 1.5,
             },
+            donation_tts_template: "{sender}, {amount} gönderdi: {message}".to_string(),
+            donation_tts_no_msg_template: "{sender}, {amount} gönderdi. Teşekkürler!".to_string(),
+            donation_sfx_file: String::new(),
+            donation_sfx_delay_secs: 0.0,
             greeter_enabled: true,
             minigames_enabled: true,
             poll_separator: ",,".to_string(),
@@ -854,6 +866,10 @@ struct KickTtsApp {
     vip_speed_mult: f32,
     follow_alert: AlertActionConfig,
     sub_alert: AlertActionConfig,
+    donation_tts_template: String,
+    donation_tts_no_msg_template: String,
+    donation_sfx_file: String,
+    donation_sfx_delay_secs: f32,
     greeter_enabled: bool,
     minigames_enabled: bool,
     poll_separator: String,
@@ -1005,6 +1021,10 @@ impl KickTtsApp {
             alerts_enabled: saved.alerts_enabled,
             follow_alert: saved.follow_alert.clone(),
             sub_alert: saved.sub_alert.clone(),
+            donation_tts_template: saved.donation_tts_template.clone(),
+            donation_tts_no_msg_template: saved.donation_tts_no_msg_template.clone(),
+            donation_sfx_file: saved.donation_sfx_file.clone(),
+            donation_sfx_delay_secs: saved.donation_sfx_delay_secs.clamp(0.0, 15.0),
             greeter_enabled: saved.greeter_enabled,
             minigames_enabled: saved.minigames_enabled,
             poll_separator: saved.poll_separator.clone(),
@@ -1171,6 +1191,10 @@ impl KickTtsApp {
             vip_speed_mult: saved.vip_speed_mult.clamp(0.5, 2.0),
             follow_alert: saved.follow_alert,
             sub_alert: saved.sub_alert,
+            donation_tts_template: saved.donation_tts_template,
+            donation_tts_no_msg_template: saved.donation_tts_no_msg_template,
+            donation_sfx_file: saved.donation_sfx_file,
+            donation_sfx_delay_secs: saved.donation_sfx_delay_secs.clamp(0.0, 15.0),
             greeter_enabled: saved.greeter_enabled,
             minigames_enabled: saved.minigames_enabled,
             poll_separator: saved.poll_separator.clone(),
@@ -1313,6 +1337,10 @@ impl KickTtsApp {
             auto_buffer_on_live: self.auto_buffer_on_live,
             follow_alert: self.follow_alert.clone(),
             sub_alert: self.sub_alert.clone(),
+            donation_tts_template: self.donation_tts_template.clone(),
+            donation_tts_no_msg_template: self.donation_tts_no_msg_template.clone(),
+            donation_sfx_file: self.donation_sfx_file.trim().to_string(),
+            donation_sfx_delay_secs: self.donation_sfx_delay_secs,
             greeter_enabled: self.greeter_enabled,
             minigames_enabled: self.minigames_enabled,
             poll_separator: self.poll_separator.trim().to_string(),
@@ -1402,6 +1430,10 @@ impl KickTtsApp {
         self.auto_buffer_on_live = s.auto_buffer_on_live;
         self.follow_alert = s.follow_alert;
         self.sub_alert = s.sub_alert;
+        self.donation_tts_template = s.donation_tts_template;
+        self.donation_tts_no_msg_template = s.donation_tts_no_msg_template;
+        self.donation_sfx_file = s.donation_sfx_file;
+        self.donation_sfx_delay_secs = s.donation_sfx_delay_secs.clamp(0.0, 15.0);
         self.greeter_enabled = s.greeter_enabled;
         self.minigames_enabled = s.minigames_enabled;
         self.poll_separator = s.poll_separator;
@@ -1478,6 +1510,10 @@ impl KickTtsApp {
         ex.insert("costream_enabled".into(), serde_json::json!(self.costream_enabled));
         ex.insert("costream_channels".into(), serde_json::json!(self.costream_channels));
         ex.insert("costream_prefix".into(), serde_json::json!(self.costream_prefix));
+        ex.insert("donation_tts_template".into(), serde_json::json!(self.donation_tts_template));
+        ex.insert("donation_tts_no_msg_template".into(), serde_json::json!(self.donation_tts_no_msg_template));
+        ex.insert("donation_sfx_file".into(), serde_json::json!(self.donation_sfx_file));
+        ex.insert("donation_sfx_delay_secs".into(), serde_json::json!(self.donation_sfx_delay_secs));
         ex.insert("tts_perms".into(), serde_json::json!(self.tts_perms));
         ex.insert("banned_words".into(), serde_json::json!(self.banned_words_csv));
         ex.insert("blacklist_users".into(), serde_json::json!(self.blacklist_users_csv));
@@ -1541,6 +1577,10 @@ impl KickTtsApp {
                     if let Some(v) = obj.get("costream_enabled").and_then(|x| x.as_bool()) { self.costream_enabled = v; }
                     if let Some(v) = obj.get("costream_channels").and_then(|x| x.as_str()) { self.costream_channels = v.to_string(); }
                     if let Some(v) = obj.get("costream_prefix").and_then(|x| x.as_bool()) { self.costream_prefix = v; }
+                    if let Some(v) = obj.get("donation_tts_template").and_then(|x| x.as_str()) { self.donation_tts_template = v.to_string(); }
+                    if let Some(v) = obj.get("donation_tts_no_msg_template").and_then(|x| x.as_str()) { self.donation_tts_no_msg_template = v.to_string(); }
+                    if let Some(v) = obj.get("donation_sfx_file").and_then(|x| x.as_str()) { self.donation_sfx_file = v.trim().to_string(); }
+                    if let Some(v) = obj.get("donation_sfx_delay_secs").and_then(|x| x.as_f64()) { self.donation_sfx_delay_secs = (v as f32).clamp(0.0, 15.0); }
                     if let Some(v) = obj.get("tts_perms") {
                         if let Ok(p) = serde_json::from_value::<RolePermissions>(v.clone()) {
                             self.tts_perms = p;
@@ -1724,6 +1764,10 @@ impl KickTtsApp {
         s.alerts_enabled = self.alerts_enabled;
         s.follow_alert = self.follow_alert.clone();
         s.sub_alert = self.sub_alert.clone();
+        s.donation_tts_template = self.donation_tts_template.clone();
+        s.donation_tts_no_msg_template = self.donation_tts_no_msg_template.clone();
+        s.donation_sfx_file = self.donation_sfx_file.trim().to_string();
+        s.donation_sfx_delay_secs = self.donation_sfx_delay_secs;
         s.greeter_enabled = self.greeter_enabled;
         s.minigames_enabled = self.minigames_enabled;
         s.poll_separator = self.poll_separator.trim().to_string();
@@ -6702,6 +6746,7 @@ async fn run_backend(
                 let act_settings = Arc::clone(&live_settings);
                 let act_cmd = self_cmd_tx.clone();
                 let act_tts = tts_tx.clone();
+                let act_sfx_cancel = Arc::clone(&sfx_cancel);
                 let act_cancel = Arc::clone(&cancel_flag);
                 let act_overlay = overlay_tx.clone();
                 let act_ui = ui_tx.clone();
@@ -6782,11 +6827,71 @@ async fn run_backend(
                                 let _ = act_ui.send(UiMsg::WebActionPatch(act));
                             }
                             "donation_tts" => {
-                                if !act.text.trim().is_empty() {
-                                    let _ = act_tts.try_send(TtsJob {
-                                        text: act.text,
-                                        speed_mult: 1.0,
-                                    });
+                                let (tpl_msg, tpl_empty, sfx_file, sfx_delay, sb_dir, sb_vol, sb_dev, out_dev) = {
+                                    let s = act_settings.lock().unwrap();
+                                    (
+                                        s.donation_tts_template.clone(),
+                                        s.donation_tts_no_msg_template.clone(),
+                                        s.donation_sfx_file.trim().to_string(),
+                                        s.donation_sfx_delay_secs,
+                                        s.soundboard_dir.clone(),
+                                        s.soundboard_volume,
+                                        s.soundboard_device,
+                                        s.device.clone(),
+                                    )
+                                };
+                                let mut played_sfx = false;
+                                if !sfx_file.is_empty() {
+                                    let direct = PathBuf::from(&sfx_file);
+                                    let target = if direct.is_file() {
+                                        Some(direct)
+                                    } else if !sb_dir.is_empty() {
+                                        let key = if sfx_file.starts_with('!') {
+                                            sfx_file.to_lowercase()
+                                        } else {
+                                            format!("!{}", sfx_file.to_lowercase())
+                                        };
+                                        scan_soundboard_dir(&sb_dir)
+                                            .into_iter()
+                                            .find(|(c, _)| c == &key)
+                                            .map(|(_, p)| p)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(path) = target {
+                                        let dev = sb_dev.map(|i| i.to_string()).or(out_dev);
+                                        play_audio_async(path, dev, sb_vol, Arc::clone(&act_sfx_cancel));
+                                        played_sfx = true;
+                                    }
+                                }
+                                let spoken = if let Some(obj) = act.settings.as_object() {
+                                    let sender = obj.get("sender").and_then(|v| v.as_str()).unwrap_or("Bir izleyici");
+                                    let amount = obj.get("amount").and_then(|v| v.as_str()).unwrap_or("");
+                                    let message = obj.get("message").and_then(|v| v.as_str()).unwrap_or("").trim();
+                                    let tpl = if message.is_empty() { &tpl_empty } else { &tpl_msg };
+                                    tpl.replace("{sender}", sender)
+                                        .replace("{amount}", amount)
+                                        .replace("{message}", message)
+                                } else {
+                                    act.text.clone()
+                                };
+                                if !spoken.trim().is_empty() {
+                                    let tts_clone = act_tts.clone();
+                                    if played_sfx && sfx_delay > 0.05 {
+                                        let delay = Duration::from_secs_f32(sfx_delay);
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(delay).await;
+                                            let _ = tts_clone.try_send(TtsJob {
+                                                text: spoken,
+                                                speed_mult: 1.0,
+                                            });
+                                        });
+                                    } else {
+                                        let _ = tts_clone.try_send(TtsJob {
+                                            text: spoken,
+                                            speed_mult: 1.0,
+                                        });
+                                    }
                                 }
                             }
                             "bot_action" => {
