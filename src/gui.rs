@@ -32,7 +32,10 @@ use crate::kick_bot::{
     parse_broadcaster_id, refresh_kick_token, run_kick_oauth_login, send_kick_chat_message,
 };
 use crate::obs_ws::{send_obs_request, send_obs_request_with_data};
-use crate::overlay::{OverlayEvent, OverlayGoal, OverlayPoll, OverlayStyle, run_overlay_server};
+use crate::overlay::{
+    OverlayCounters, OverlayEvent, OverlayGoal, OverlayLatest, OverlayPoll, OverlayStyle,
+    run_overlay_server,
+};
 use crate::shorts_export::{
     ShortLayout, export_vertical_short, export_vertical_short_with_options, write_clip_sidecar,
 };
@@ -3643,14 +3646,38 @@ impl KickTtsApp {
         ui.add_space(10.0);
 
         card_frame().show(ui, |ui| {
-            section_title(ui, "OBS CANLI OVERLAY");
+            section_title(ui, "OBS CANLI OVERLAY & WEB STUDIO");
             let base = format!("http://127.0.0.1:{}", self.overlay_port);
+            if primary_button(ui, "Web Studio Ac (Tarayici)", ui.available_width()).clicked() {
+                if !self.overlay_running {
+                    let _ = self.cmd_tx.send(BackendCmd::StartOverlay(self.overlay_port));
+                    self.push_goal_overlay();
+                    self.push_style_overlay();
+                }
+                let url = format!("{base}/studio");
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let _ = std::process::Command::new("rundll32.exe")
+                        .args(["url.dll,FileProtocolHandler", &url])
+                        .creation_flags(0x0800_0000)
+                        .spawn();
+                }
+            }
+            ui.add_space(6.0);
             for (lbl, url) in [
                 ("Tumu", base.clone()),
                 ("TTS", format!("{base}/tts")),
                 ("Bildirim", format!("{base}/alert")),
                 ("Anket", format!("{base}/poll")),
                 ("Hedef", format!("{base}/goal")),
+                ("Chat", format!("{base}/chat")),
+                ("Son Etkilesim", format!("{base}/latest")),
+                ("Olay Listesi", format!("{base}/feed")),
+                ("Kayan Bant", format!("{base}/ticker")),
+                ("Sayaclar (W/L)", format!("{base}/counter")),
+                ("Sayac/Subathon", format!("{base}/timer")),
+                ("Emote Wall", format!("{base}/emote-wall")),
             ] {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{lbl}:")).strong().size(11.0).color(ACCENT));
@@ -5612,6 +5639,8 @@ async fn run_backend(
                     let minigames = Arc::new(Mutex::new(MiniGames::new()));
                     let mut last_sfx: Option<Instant> = None;
                     let mut custom_cmd_last: HashMap<String, Instant> = HashMap::new();
+                    let mut ov_counters = OverlayCounters::default();
+                    let mut ov_latest = OverlayLatest::default();
                     let mut poll_epoch: u64 = 0;
 
                     let emit = |msg: UiMsg| {
@@ -5712,12 +5741,25 @@ async fn run_backend(
                                         }
                                     } else {
                                         let _ = tts_ref.try_send(TtsJob {
-                                            text,
+                                            text: text.clone(),
                                             speed_mult: 1.0,
                                         });
                                     }
                                 }
                                 if matches!(kind, "takip" | "abone" | "hediye") {
+                                    let who = text.split_whitespace().next().unwrap_or("Izleyici").to_string();
+                                    if kind == "takip" {
+                                        ov_latest.follower = who;
+                                        ov_counters.followers = ov_counters.followers.saturating_add(1);
+                                    } else if kind == "abone" {
+                                        ov_latest.sub = who;
+                                        ov_counters.subs = ov_counters.subs.saturating_add(1);
+                                    } else {
+                                        ov_latest.gifter = who;
+                                        ov_counters.subs = ov_counters.subs.saturating_add(1);
+                                    }
+                                    let _ = overlay_ref.send(OverlayEvent::latest_state(ov_latest.clone()));
+                                    let _ = overlay_ref.send(OverlayEvent::counters_state(ov_counters.clone()));
                                     emit(UiMsg::GoalIncrement {
                                         kind: kind.to_string(),
                                         amount: 1,
@@ -5756,6 +5798,47 @@ async fn run_backend(
                                     .lock()
                                     .unwrap()
                                     .record_message(&msg.username, &msg.content);
+                                let _ = overlay_ref.send(OverlayEvent::chat_msg(
+                                    msg.username.clone(),
+                                    msg.content.clone(),
+                                    if msg.is_broadcaster {
+                                        "broadcaster"
+                                    } else if msg.is_moderator {
+                                        "mod"
+                                    } else if msg.is_vip {
+                                        "vip"
+                                    } else if msg.is_subscriber {
+                                        "sub"
+                                    } else {
+                                        "viewer"
+                                    },
+                                ));
+                                {
+                                    let lw = msg.content.trim().to_lowercase();
+                                    if matches!(lw.as_str(), "w" | "l" | "gg" | "pog" | "kekw" | "haha" | "oha") {
+                                        let _ = overlay_ref.send(OverlayEvent::emote(msg.content.trim().to_uppercase()));
+                                    }
+                                    if msg.is_privileged {
+                                        let mut cnt_changed = false;
+                                        if lw == "!death" || lw == "!olum" {
+                                            ov_counters.deaths += 1;
+                                            cnt_changed = true;
+                                        } else if lw == "!win" {
+                                            ov_counters.wins += 1;
+                                            cnt_changed = true;
+                                        } else if lw == "!loss" {
+                                            ov_counters.losses += 1;
+                                            cnt_changed = true;
+                                        } else if lw == "!wl reset" {
+                                            ov_counters.wins = 0;
+                                            ov_counters.losses = 0;
+                                            cnt_changed = true;
+                                        }
+                                        if cnt_changed {
+                                            let _ = overlay_ref.send(OverlayEvent::counters_state(ov_counters.clone()));
+                                        }
+                                    }
+                                }
 
                                 let (
                                     current_read_user,

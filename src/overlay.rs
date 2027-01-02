@@ -1,206 +1,12 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
 use anyhow::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch};
 use tracing::{info, warn};
-
-const OVERLAY_HTML: &str = r##"<!doctype html>
-<html lang="tr">
-<head>
-<meta charset="utf-8" />
-<title>KickHelper Overlay</title>
-<style>
-  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; font-family: "Segoe UI", system-ui, sans-serif; }
-  .hud { position: fixed; left: 24px; bottom: 24px; display: flex; flex-direction: column; gap: 10px; width: 460px; max-width: calc(100vw - 48px); }
-  .card { background: rgba(12, 16, 18, 0.90); border: 2px solid #53fc18; border-radius: 14px; padding: 12px 16px; color: #eef2f3; box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: none; }
-  .card.show { display: block; animation: fadeIn 0.2s ease; }
-  .card.alert { border-color: #ffb838; }
-  .card.poll { border-color: #53fc18; }
-  .card.goal { border-color: #53fc18; padding: 10px 14px; }
-  .goal-track { position: relative; height: 14px; background: rgba(255,255,255,0.10); border-radius: 99px; overflow: hidden; margin-top: 6px; }
-  .goal-fill { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, #32b80e, #53fc18); border-radius: 99px; transition: width 0.35s ease; }
-  .goal-meta { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; font-weight: 700; color: #eef2f3; }
-  @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-  .hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-  .label { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #53fc18; }
-  .card.alert .label { color: #ffb838; }
-  .timer { font-size: 12px; font-weight: 700; color: #061102; background: #53fc18; padding: 2px 8px; border-radius: 99px; }
-  .text { font-size: 19px; font-weight: 600; line-height: 1.3; word-break: break-word; }
-  .q { font-size: 17px; font-weight: 700; margin-bottom: 8px; }
-  .opt { position: relative; background: rgba(255,255,255,0.08); border-radius: 8px; overflow: hidden; margin-bottom: 6px; padding: 6px 10px; display: flex; justify-content: space-between; font-size: 14px; font-weight: 600; }
-  .opt:last-child { margin-bottom: 0; }
-  .bar { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(83, 252, 24, 0.28); transition: width 0.25s ease; z-index: 0; }
-  .opt span { position: relative; z-index: 1; }
-</style>
-</head>
-<body>
-  <div class="hud">
-    <div id="goalCard" class="card goal">
-      <div class="goal-meta"><span id="goalTitle">TAKIPCI HEDEFI</span><span id="goalCounts">0 / 100 (0%)</span></div>
-      <div class="goal-track"><div id="goalFill" class="goal-fill" style="width:0%"></div></div>
-    </div>
-    <div id="pollCard" class="card poll">
-      <div class="hdr"><div class="label" id="pollLabel">CANLI ANKET</div><div class="timer" id="pollTimer" style="display:none"></div></div>
-      <div class="q" id="pollQuestion"></div>
-      <div id="pollOptions"></div>
-    </div>
-    <div id="alertCard" class="card alert"><div class="label" id="alertLabel">BILDIRIM</div><div class="text" id="alertText"></div></div>
-    <div id="ttsCard" class="card"><div class="label">CANLI TTS</div><div class="text" id="ttsText"></div></div>
-  </div>
-<script>
-  const ONLY = window.location.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
-  const ALLOW = (name) => !ONLY || ONLY === name;
-  let alertTimer = null;
-  let pollHideTimer = null;
-  let pollTick = null;
-  let pollRemaining = null;
-
-  function applyStyle(s) {
-    if (!s) return;
-    const accent = s.accent || "#53fc18";
-    const bgAlpha = typeof s.bg_opacity === "number" ? Math.max(0, Math.min(1, s.bg_opacity)) : 0.90;
-    const fontSize = typeof s.font_size === "number" ? Math.max(12, Math.min(36, s.font_size)) : 19;
-    const radius = typeof s.radius === "number" ? Math.max(0, Math.min(28, s.radius)) : 14;
-    const hud = document.querySelector(".hud");
-    if (hud) {
-      hud.style.left = "auto"; hud.style.right = "auto"; hud.style.top = "auto"; hud.style.bottom = "auto";
-      hud.style.transform = "none";
-      const pos = s.position || "bottom-left";
-      if (pos === "bottom-left") { hud.style.left = "24px"; hud.style.bottom = "24px"; }
-      else if (pos === "bottom-right") { hud.style.right = "24px"; hud.style.bottom = "24px"; }
-      else if (pos === "top-left") { hud.style.left = "24px"; hud.style.top = "24px"; }
-      else if (pos === "top-right") { hud.style.right = "24px"; hud.style.top = "24px"; }
-      else if (pos === "center") { hud.style.left = "50%"; hud.style.top = "50%"; hud.style.transform = "translate(-50%, -50%)"; }
-    }
-    document.querySelectorAll(".card").forEach((c) => {
-      c.style.background = `rgba(12, 16, 18, ${bgAlpha.toFixed(2)})`;
-      c.style.borderRadius = `${radius}px`;
-      if (!c.classList.contains("alert")) c.style.borderColor = accent;
-    });
-    document.querySelectorAll(".text").forEach((el) => { el.style.fontSize = `${fontSize}px`; });
-    document.querySelectorAll(".card:not(.alert) .label").forEach((el) => { el.style.color = accent; });
-    const fill = document.getElementById("goalFill");
-    if (fill) fill.style.background = accent;
-    const timer = document.getElementById("pollTimer");
-    if (timer) timer.style.background = accent;
-  }
-
-  function showAlert(label, text) {
-    if (!ALLOW("alert")) return;
-    document.getElementById("alertLabel").textContent = label;
-    document.getElementById("alertText").textContent = text;
-    const c = document.getElementById("alertCard");
-    c.classList.add("show");
-    clearTimeout(alertTimer);
-    alertTimer = setTimeout(() => c.classList.remove("show"), 4500);
-  }
-
-  function updatePollTimer() {
-    const t = document.getElementById("pollTimer");
-    if (pollRemaining === null || pollRemaining < 0) { t.style.display = "none"; return; }
-    t.style.display = "inline-block";
-    t.textContent = pollRemaining + "s";
-  }
-
-  function renderPoll(p) {
-    if (!ALLOW("poll")) return;
-    const card = document.getElementById("pollCard");
-    const label = document.getElementById("pollLabel");
-    clearTimeout(pollHideTimer);
-    clearInterval(pollTick);
-    if (!p) { card.classList.remove("show"); return; }
-
-    label.textContent = p.active ? "CANLI ANKET" : "ANKET BITTI";
-    document.getElementById("pollQuestion").textContent = p.question;
-
-    const total = p.votes.reduce((a, b) => a + b, 0);
-    const box = document.getElementById("pollOptions");
-    box.innerHTML = "";
-    p.options.forEach((opt, i) => {
-      const v = p.votes[i] || 0;
-      const pct = total > 0 ? Math.round((v / total) * 100) : 0;
-      const row = document.createElement("div");
-      row.className = "opt";
-      const bar = document.createElement("div");
-      bar.className = "bar";
-      bar.style.width = pct + "%";
-      const left = document.createElement("span");
-      left.textContent = `${i + 1}. ${opt}`;
-      const right = document.createElement("span");
-      right.textContent = `${v} oy (${pct}%)`;
-      row.appendChild(bar);
-      row.appendChild(left);
-      row.appendChild(right);
-      box.appendChild(row);
-    });
-
-    card.classList.add("show");
-    if (p.active && typeof p.remaining_secs === "number") {
-      pollRemaining = p.remaining_secs;
-      updatePollTimer();
-      pollTick = setInterval(() => {
-        if (pollRemaining > 0) { pollRemaining -= 1; updatePollTimer(); }
-        else { clearInterval(pollTick); }
-      }, 1000);
-    } else {
-      pollRemaining = null;
-      updatePollTimer();
-    }
-
-    if (!p.active) {
-      pollHideTimer = setTimeout(() => card.classList.remove("show"), 6000);
-    }
-  }
-
-  function renderGoal(g) {
-    if (!ALLOW("goal")) return;
-    const card = document.getElementById("goalCard");
-    if (!g || !g.visible) { card.classList.remove("show"); return; }
-    const target = Math.max(1, g.target || 1);
-    const current = Math.max(0, g.current || 0);
-    const pct = Math.min(100, Math.round((current / target) * 100));
-    document.getElementById("goalTitle").textContent = g.title || "HEDEF";
-    document.getElementById("goalCounts").textContent = `${current} / ${target} (${pct}%)`;
-    document.getElementById("goalFill").style.width = pct + "%";
-    card.classList.add("show");
-  }
-
-  function connect() {
-    const es = new EventSource("/events");
-    es.onmessage = (ev) => {
-      try {
-        const e = JSON.parse(ev.data);
-        const ttsCard = document.getElementById("ttsCard");
-        if (e.kind === "tts") {
-          if (ALLOW("tts")) {
-            document.getElementById("ttsText").textContent = e.text;
-            ttsCard.classList.add("show");
-          }
-        } else if (e.kind === "idle") {
-          ttsCard.classList.remove("show");
-        } else if (e.kind === "clip") {
-          showAlert("KLIP ALINDI", e.text);
-        } else if (e.kind === "poll_state") {
-          renderPoll(e.poll);
-        } else if (e.kind === "goal_state") {
-          renderGoal(e.goal);
-        } else if (e.kind === "style") {
-          applyStyle(e.style);
-        } else if (e.kind === "poll") {
-          showAlert("ANKET", e.text);
-        } else if (e.kind === "alert") {
-          showAlert("BILDIRIM", e.text);
-        }
-      } catch {}
-    };
-    es.onerror = () => { es.close(); setTimeout(connect, 2000); };
-  }
-  connect();
-</script>
-</body>
-</html>
-"##;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct OverlayPoll {
@@ -219,25 +25,85 @@ pub struct OverlayGoal {
     pub visible: bool,
 }
 
-#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OverlayStyle {
+    /// `"clean"`, `"glass"`, `"bare"`, `"block"`, `"pill"`.
+    pub preset: String,
     pub accent: String,
+    pub text_color: String,
+    pub bg_color: String,
     pub bg_opacity: f32,
+    pub font: String,
     pub font_size: u32,
     pub radius: u32,
-    /// `"bottom-left"`, `"bottom-right"`, `"top-left"`, `"top-right"`, `"center"`.
+    pub size_pct: u32,
+    /// 9-grid: `"top-left"`, `"top-center"`, `"top-right"`, `"center-left"`, `"center"`,
+    /// `"center-right"`, `"bottom-left"`, `"bottom-center"`, `"bottom-right"`.
     pub position: String,
+    /// `"on"`, `"calm"`, `"off"`.
+    pub animation: String,
+    /// `"fade"`, `"up"`, `"down"`, `"left"`, `"right"`.
+    pub anim_dir: String,
+    pub alert_duration_secs: u32,
+    pub goal_auto_raise: bool,
+    pub goal_show_percent: bool,
+    pub show_popup: bool,
 }
 
 impl Default for OverlayStyle {
     fn default() -> Self {
         Self {
+            preset: "clean".to_string(),
             accent: "#53fc18".to_string(),
+            text_color: "#ffffff".to_string(),
+            bg_color: "#0c1012".to_string(),
             bg_opacity: 0.90,
+            font: "Inter".to_string(),
             font_size: 19,
             radius: 14,
+            size_pct: 100,
             position: "bottom-left".to_string(),
+            animation: "on".to_string(),
+            anim_dir: "up".to_string(),
+            alert_duration_secs: 5,
+            goal_auto_raise: false,
+            goal_show_percent: true,
+            show_popup: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OverlayCounters {
+    pub viewers: u64,
+    pub followers: u32,
+    pub subs: u32,
+    pub deaths: u32,
+    pub wins: u32,
+    pub losses: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OverlayLatest {
+    pub follower: String,
+    pub sub: String,
+    pub gifter: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OverlayTimer {
+    pub label: String,
+    pub remaining_secs: i64,
+    pub running: bool,
+}
+
+impl Default for OverlayTimer {
+    fn default() -> Self {
+        Self {
+            label: "YAYIN SAYACI".to_string(),
+            remaining_secs: 3600,
+            running: false,
         }
     }
 }
@@ -247,11 +113,21 @@ pub struct OverlayEvent {
     pub kind: &'static str,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub poll: Option<OverlayPoll>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goal: Option<OverlayGoal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<OverlayStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counters: Option<OverlayCounters>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest: Option<OverlayLatest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timer: Option<OverlayTimer>,
 }
 
 impl OverlayEvent {
@@ -259,19 +135,48 @@ impl OverlayEvent {
         Self {
             kind,
             text: text.into(),
+            user: None,
+            tag: None,
             poll: None,
             goal: None,
             style: None,
+            counters: None,
+            latest: None,
+            timer: None,
         }
+    }
+
+    pub fn chat_msg(user: impl Into<String>, text: impl Into<String>, tag: impl Into<String>) -> Self {
+        Self {
+            kind: "chat",
+            text: text.into(),
+            user: Some(user.into()),
+            tag: Some(tag.into()),
+            poll: None,
+            goal: None,
+            style: None,
+            counters: None,
+            latest: None,
+            timer: None,
+        }
+    }
+
+    pub fn emote(text: impl Into<String>) -> Self {
+        Self::new("emote", text)
     }
 
     pub fn poll_state(poll: Option<OverlayPoll>) -> Self {
         Self {
             kind: "poll_state",
             text: String::new(),
+            user: None,
+            tag: None,
             poll,
             goal: None,
             style: None,
+            counters: None,
+            latest: None,
+            timer: None,
         }
     }
 
@@ -279,9 +184,14 @@ impl OverlayEvent {
         Self {
             kind: "goal_state",
             text: String::new(),
+            user: None,
+            tag: None,
             poll: None,
             goal,
             style: None,
+            counters: None,
+            latest: None,
+            timer: None,
         }
     }
 
@@ -289,12 +199,545 @@ impl OverlayEvent {
         Self {
             kind: "style",
             text: String::new(),
+            user: None,
+            tag: None,
             poll: None,
             goal: None,
             style: Some(style),
+            counters: None,
+            latest: None,
+            timer: None,
+        }
+    }
+
+    pub fn counters_state(counters: OverlayCounters) -> Self {
+        Self {
+            kind: "counters",
+            text: String::new(),
+            user: None,
+            tag: None,
+            poll: None,
+            goal: None,
+            style: None,
+            counters: Some(counters),
+            latest: None,
+            timer: None,
+        }
+    }
+
+    pub fn latest_state(latest: OverlayLatest) -> Self {
+        Self {
+            kind: "latest",
+            text: String::new(),
+            user: None,
+            tag: None,
+            poll: None,
+            goal: None,
+            style: None,
+            counters: None,
+            latest: Some(latest),
+            timer: None,
+        }
+    }
+
+    pub fn timer_state(timer: OverlayTimer) -> Self {
+        Self {
+            kind: "timer",
+            text: String::new(),
+            user: None,
+            tag: None,
+            poll: None,
+            goal: None,
+            style: None,
+            counters: None,
+            latest: None,
+            timer: Some(timer),
         }
     }
 }
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct OverlaySnapshot {
+    style: OverlayStyle,
+    goal: Option<OverlayGoal>,
+    poll: Option<OverlayPoll>,
+    counters: OverlayCounters,
+    latest: OverlayLatest,
+    timer: OverlayTimer,
+    recent_events: VecDeque<String>,
+}
+
+const WIDGET_HTML: &str = r##"<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<title>KickHelper Overlay</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@500;700;800&family=Montserrat:wght@600;800&family=Orbitron:wght@600;800&family=Poppins:wght@500;700&family=Press+Start+2P&family=Rubik:wght@500;700&display=swap" rel="stylesheet" />
+<style>
+  :root { --accent: #53fc18; --text: #ffffff; --bg: #0c1012; --bg-alpha: 0.90; --radius: 14px; --font: "Inter", "Segoe UI", system-ui, sans-serif; --fs: 19px; --scale: 1; }
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; font-family: var(--font); color: var(--text); }
+  .hud { position: fixed; left: 24px; bottom: 24px; display: flex; flex-direction: column; gap: 10px; width: 460px; max-width: calc(100vw - 48px); transform: scale(var(--scale)); transform-origin: bottom left; }
+  .card { background: rgba(12,16,18,var(--bg-alpha)); border: 2px solid var(--accent); border-radius: var(--radius); padding: 12px 16px; box-shadow: 0 8px 24px rgba(0,0,0,0.45); display: none; box-sizing: border-box; }
+  .card.show { display: block; }
+  .card.alert { border-color: #ffb838; }
+  .card.preset-glass { backdrop-filter: blur(12px); border-width: 1px; }
+  .card.preset-bare { background: transparent !important; border: none !important; box-shadow: none !important; text-shadow: 0 2px 8px rgba(0,0,0,0.95); padding: 4px 8px; }
+  .card.preset-block { border-width: 0; border-left: 6px solid var(--accent); border-radius: 4px; }
+  .card.preset-pill { border-radius: 999px; padding: 10px 22px; }
+  .anim-on.show { animation: fadeInUp 0.25s ease; }
+  .anim-calm.show { animation: fadeOnly 0.4s ease; }
+  .dir-left.anim-on.show { animation: slideLeft 0.25s ease; }
+  .dir-right.anim-on.show { animation: slideRight 0.25s ease; }
+  .dir-down.anim-on.show { animation: slideDown 0.25s ease; }
+  @keyframes fadeOnly { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes fadeInUp { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes slideDown { from { opacity: 0; transform: translateY(-12px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes slideLeft { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: translateX(0); } }
+  @keyframes slideRight { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: translateX(0); } }
+  .hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .label { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+  .card.alert .label { color: #ffb838; }
+  .timer-pill { font-size: 12px; font-weight: 800; color: #061102; background: var(--accent); padding: 2px 8px; border-radius: 99px; }
+  .text { font-size: var(--fs); font-weight: 600; line-height: 1.3; word-break: break-word; }
+  .q { font-size: 17px; font-weight: 700; margin-bottom: 8px; }
+  .opt { position: relative; background: rgba(255,255,255,0.08); border-radius: 8px; overflow: hidden; margin-bottom: 6px; padding: 6px 10px; display: flex; justify-content: space-between; font-size: 14px; font-weight: 600; }
+  .opt:last-child { margin-bottom: 0; }
+  .bar { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); opacity: 0.30; transition: width 0.25s ease; z-index: 0; }
+  .opt span { position: relative; z-index: 1; }
+  .goal-track { position: relative; height: 16px; background: rgba(255,255,255,0.12); border-radius: 99px; overflow: hidden; margin-top: 6px; }
+  .goal-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 99px; transition: width 0.35s ease; }
+  .goal-meta { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; font-weight: 700; }
+  .popup { position: fixed; right: 24px; top: 24px; background: var(--accent); color: #061102; font-weight: 900; padding: 4px 10px; border-radius: 99px; font-size: 14px; display: none; animation: fadeInUp 0.2s ease; }
+  .chat-list { display: flex; flex-direction: column; gap: 6px; max-height: 520px; overflow: hidden; }
+  .chat-row { font-size: calc(var(--fs) * 0.85); line-height: 1.25; background: rgba(255,255,255,0.05); padding: 5px 9px; border-radius: 8px; }
+  .chat-user { color: var(--accent); font-weight: 800; margin-right: 6px; }
+  .counter-grid { display: flex; gap: 12px; flex-wrap: wrap; font-size: 15px; font-weight: 700; }
+  .counter-grid b { color: var(--accent); margin-right: 4px; }
+  .ticker-wrap { position: fixed; left: 0; right: 0; bottom: 0; background: rgba(12,16,18,var(--bg-alpha)); border-top: 2px solid var(--accent); padding: 8px 0; overflow: hidden; white-space: nowrap; display: none; }
+  .ticker-wrap.show { display: block; }
+  .ticker-inner { display: inline-block; padding-left: 100%; animation: marquee 22s linear infinite; font-weight: 700; font-size: 15px; }
+  @keyframes marquee { from { transform: translateX(0); } to { transform: translateX(-100%); } }
+  .emote-stage { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+  .emote-pop { position: fixed; bottom: -40px; font-size: 38px; font-weight: 900; color: var(--accent); text-shadow: 0 3px 12px rgba(0,0,0,0.8); animation: rise 3.6s ease-out forwards; }
+  @keyframes rise { 0% { opacity: 0; transform: translateY(0) scale(0.7); } 15% { opacity: 1; transform: translateY(-80px) scale(1.1); } 100% { opacity: 0; transform: translateY(-92vh) scale(0.95); } }
+</style>
+</head>
+<body>
+  <div id="emoteStage" class="emote-stage"></div>
+  <div id="popup" class="popup"></div>
+  <div id="ticker" class="ticker-wrap"><div id="tickerInner" class="ticker-inner"></div></div>
+  <div id="hud" class="hud">
+    <div id="timerCard" class="card">
+      <div class="hdr"><div class="label" id="timerLabel">YAYIN SAYACI</div><div class="timer-pill" id="timerBadge">HAZIR</div></div>
+      <div class="text" id="timerVal" style="font-size:32px;font-weight:800;letter-spacing:0.04em;">01:00:00</div>
+    </div>
+    <div id="counterCard" class="card">
+      <div class="label" style="margin-bottom:4px">SAYACLAR</div>
+      <div class="counter-grid" id="counterGrid"></div>
+    </div>
+    <div id="latestCard" class="card">
+      <div class="label" style="margin-bottom:4px">SON ETKILESIMLER</div>
+      <div id="latestBody" style="font-size:14px;line-height:1.5;font-weight:600;"></div>
+    </div>
+    <div id="feedCard" class="card">
+      <div class="label" style="margin-bottom:4px">SON OLAYLAR</div>
+      <div id="feedBody" class="chat-list"></div>
+    </div>
+    <div id="goalCard" class="card goal">
+      <div class="goal-meta"><span id="goalTitle">TAKIPCI HEDEFI</span><span id="goalCounts">0 / 100 (0%)</span></div>
+      <div class="goal-track"><div id="goalFill" class="goal-fill" style="width:0%"></div></div>
+    </div>
+    <div id="pollCard" class="card poll">
+      <div class="hdr"><div class="label" id="pollLabel">CANLI ANKET</div><div class="timer-pill" id="pollTimer" style="display:none"></div></div>
+      <div class="q" id="pollQuestion"></div>
+      <div id="pollOptions"></div>
+    </div>
+    <div id="chatCard" class="card">
+      <div class="label" style="margin-bottom:6px">SOHBET</div>
+      <div id="chatList" class="chat-list"></div>
+    </div>
+    <div id="alertCard" class="card alert"><div class="label" id="alertLabel">BILDIRIM</div><div class="text" id="alertText"></div></div>
+    <div id="ttsCard" class="card"><div class="label">CANLI TTS</div><div class="text" id="ttsText"></div></div>
+  </div>
+<script>
+  const ONLY = window.location.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
+  const ALLOW = (name) => !ONLY || ONLY === name;
+  let STYLE = { preset: "clean", accent: "#53fc18", text_color: "#ffffff", bg_color: "#0c1012", bg_opacity: 0.90, font: "Inter", font_size: 19, radius: 14, size_pct: 100, position: "bottom-left", animation: "on", anim_dir: "up", alert_duration_secs: 5, goal_auto_raise: false, goal_show_percent: true, show_popup: true };
+  let alertTimer = null, pollHideTimer = null, pollTick = null, pollRemaining = null;
+  let timerState = { label: "YAYIN SAYACI", remaining_secs: 3600, running: false };
+  let recentEvents = [];
+  let chatMsgs = [];
+
+  function hexToRgb(h) {
+    const clean = (h || "#0c1012").replace("#", "");
+    if (clean.length !== 6) return "12,16,18";
+    return `${parseInt(clean.slice(0,2),16)},${parseInt(clean.slice(2,4),16)},${parseInt(clean.slice(4,6),16)}`;
+  }
+
+  function applyStyle(s) {
+    if (!s) return;
+    STYLE = { ...STYLE, ...s };
+    const r = document.documentElement.style;
+    r.setProperty("--accent", STYLE.accent);
+    r.setProperty("--text", STYLE.text_color || "#ffffff");
+    r.setProperty("--bg-alpha", String(STYLE.bg_opacity ?? 0.9));
+    r.setProperty("--radius", `${STYLE.radius ?? 14}px`);
+    r.setProperty("--fs", `${STYLE.font_size ?? 19}px`);
+    r.setProperty("--scale", String((STYLE.size_pct || 100) / 100));
+    r.setProperty("--font", `"${STYLE.font || "Inter"}", "Segoe UI", system-ui, sans-serif`);
+    const rgb = hexToRgb(STYLE.bg_color);
+    const hud = document.getElementById("hud");
+    hud.style.left = "auto"; hud.style.right = "auto"; hud.style.top = "auto"; hud.style.bottom = "auto"; hud.style.transform = `scale(${(STYLE.size_pct || 100)/100})`;
+    const p = STYLE.position || "bottom-left";
+    const [vy, vx] = p.includes("-") ? p.split("-") : ["center", "center"];
+    if (vy === "top") hud.style.top = "24px";
+    else if (vy === "bottom") hud.style.bottom = "24px";
+    else { hud.style.top = "50%"; }
+    if (vx === "left") hud.style.left = "24px";
+    else if (vx === "right") hud.style.right = "24px";
+    else { hud.style.left = "50%"; hud.style.transform = `translate(-50%, ${vy==="center"?"-50%":"0"}) scale(${(STYLE.size_pct || 100)/100})`; }
+    hud.style.transformOrigin = `${vy === "top" ? "top" : "bottom"} ${vx === "right" ? "right" : "left"}`;
+    document.querySelectorAll(".card").forEach((c) => {
+      c.style.background = `rgba(${rgb},${(STYLE.bg_opacity ?? 0.9).toFixed(2)})`;
+      c.classList.remove("preset-clean","preset-glass","preset-bare","preset-block","preset-pill","anim-on","anim-calm","anim-off","dir-up","dir-down","dir-left","dir-right","dir-fade");
+      c.classList.add(`preset-${STYLE.preset || "clean"}`, `anim-${STYLE.animation || "on"}`, `dir-${STYLE.anim_dir || "up"}`);
+    });
+  }
+
+  function showPopup(txt) {
+    if (!STYLE.show_popup) return;
+    const p = document.getElementById("popup");
+    p.textContent = txt;
+    p.style.display = "block";
+    clearTimeout(p._t);
+    p._t = setTimeout(() => { p.style.display = "none"; }, 2200);
+  }
+
+  function showAlert(label, text) {
+    if (!ALLOW("alert")) return;
+    document.getElementById("alertLabel").textContent = label;
+    document.getElementById("alertText").textContent = text;
+    const c = document.getElementById("alertCard");
+    c.classList.add("show");
+    clearTimeout(alertTimer);
+    alertTimer = setTimeout(() => c.classList.remove("show"), (STYLE.alert_duration_secs || 5) * 1000);
+    if (STYLE.show_popup) showPopup(label);
+    pushEventItem(`${label}: ${text}`);
+  }
+
+  function pushEventItem(txt) {
+    recentEvents.unshift(txt);
+    recentEvents = recentEvents.slice(0, 8);
+    if (ALLOW("feed")) {
+      document.getElementById("feedCard").classList.add("show");
+      const fb = document.getElementById("feedBody");
+      fb.innerHTML = recentEvents.map((e) => `<div class="chat-row">${e}</div>`).join("");
+    }
+    if (ALLOW("ticker")) {
+      document.getElementById("ticker").classList.add("show");
+      document.getElementById("tickerInner").textContent = recentEvents.join("   •   ");
+    }
+  }
+
+  function renderGoal(g) {
+    if (!ALLOW("goal")) return;
+    const card = document.getElementById("goalCard");
+    if (!g || !g.visible) { card.classList.remove("show"); return; }
+    let target = Math.max(1, g.target || 1);
+    const current = Math.max(0, g.current || 0);
+    if (STYLE.goal_auto_raise && current >= target) target = Math.ceil((current + 1) / 50) * 50;
+    const pct = Math.min(100, Math.round((current / target) * 100));
+    document.getElementById("goalTitle").textContent = g.title || "HEDEF";
+    document.getElementById("goalCounts").textContent = STYLE.goal_show_percent !== false ? `${current} / ${target} (${pct}%)` : `${current} / ${target}`;
+    document.getElementById("goalFill").style.width = pct + "%";
+    card.classList.add("show");
+  }
+
+  function renderPoll(p) {
+    if (!ALLOW("poll")) return;
+    const card = document.getElementById("pollCard");
+    const label = document.getElementById("pollLabel");
+    clearTimeout(pollHideTimer); clearInterval(pollTick);
+    if (!p) { card.classList.remove("show"); return; }
+    label.textContent = p.active ? "CANLI ANKET" : "ANKET BITTI";
+    document.getElementById("pollQuestion").textContent = p.question;
+    const total = p.votes.reduce((a, b) => a + b, 0);
+    const box = document.getElementById("pollOptions");
+    box.innerHTML = "";
+    p.options.forEach((opt, i) => {
+      const v = p.votes[i] || 0;
+      const pct = total > 0 ? Math.round((v / total) * 100) : 0;
+      const row = document.createElement("div"); row.className = "opt";
+      const bar = document.createElement("div"); bar.className = "bar"; bar.style.width = pct + "%";
+      const left = document.createElement("span"); left.textContent = `${i + 1}. ${opt}`;
+      const right = document.createElement("span"); right.textContent = `${v} oy (${pct}%)`;
+      row.append(bar, left, right); box.appendChild(row);
+    });
+    card.classList.add("show");
+    if (p.active && typeof p.remaining_secs === "number") {
+      pollRemaining = p.remaining_secs;
+      const t = document.getElementById("pollTimer");
+      t.style.display = "inline-block"; t.textContent = pollRemaining + "s";
+      pollTick = setInterval(() => { if (pollRemaining > 0) { pollRemaining -= 1; t.textContent = pollRemaining + "s"; } else clearInterval(pollTick); }, 1000);
+    }
+    if (!p.active) pollHideTimer = setTimeout(() => card.classList.remove("show"), 6000);
+  }
+
+  function renderCounters(c) {
+    if (!ALLOW("counter") || !c) return;
+    document.getElementById("counterCard").classList.add("show");
+    document.getElementById("counterGrid").innerHTML =
+      `<span><b>IZLEYICI</b>${c.viewers}</span><span><b>TAKIP</b>${c.followers}</span><span><b>ABONE</b>${c.subs}</span><span><b>OLUM</b>${c.deaths}</span><span><b>W/L</b>${c.wins}-${c.losses}</span>`;
+  }
+
+  function renderLatest(l) {
+    if (!ALLOW("latest") || !l) return;
+    document.getElementById("latestCard").classList.add("show");
+    document.getElementById("latestBody").innerHTML =
+      `<div><span style="color:var(--accent)">Son Takipci:</span> ${l.follower || "-"}</div>` +
+      `<div><span style="color:var(--accent)">Son Abone:</span> ${l.sub || "-"}</div>` +
+      `<div><span style="color:var(--accent)">Son Hediye:</span> ${l.gifter || "-"}</div>`;
+  }
+
+  function fmtSec(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const h = String(Math.floor(s / 3600)).padStart(2, "0");
+    const m = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+    const x = String(s % 60).padStart(2, "0");
+    return `${h}:${m}:${x}`;
+  }
+  function renderTimer(t) {
+    if (!ALLOW("timer") || !t) return;
+    timerState = { ...t };
+    document.getElementById("timerCard").classList.add("show");
+    document.getElementById("timerLabel").textContent = t.label || "YAYIN SAYACI";
+    document.getElementById("timerBadge").textContent = t.running ? "AKTIF" : "DURAKLATILDI";
+    document.getElementById("timerVal").textContent = fmtSec(t.remaining_secs);
+  }
+  setInterval(() => {
+    if (timerState.running && timerState.remaining_secs > 0) {
+      timerState.remaining_secs -= 1;
+      document.getElementById("timerVal").textContent = fmtSec(timerState.remaining_secs);
+    }
+  }, 1000);
+
+  function spawnEmote(txt) {
+    if (!ALLOW("emote-wall")) return;
+    const el = document.createElement("div");
+    el.className = "emote-pop";
+    el.textContent = txt;
+    el.style.left = `${8 + Math.random() * 84}%`;
+    document.getElementById("emoteStage").appendChild(el);
+    setTimeout(() => el.remove(), 3800);
+  }
+
+  function pushChat(user, text) {
+    if (!ALLOW("chat")) return;
+    chatMsgs.push({ user, text });
+    if (chatMsgs.length > 14) chatMsgs.shift();
+    document.getElementById("chatCard").classList.add("show");
+    const list = document.getElementById("chatList");
+    list.innerHTML = chatMsgs.map((m) => `<div class="chat-row"><span class="chat-user">${m.user}</span>${m.text}</div>`).join("");
+  }
+
+  function handleEvent(e) {
+    if (e.kind === "style") applyStyle(e.style);
+    else if (e.kind === "tts") { if (ALLOW("tts")) { document.getElementById("ttsText").textContent = e.text; document.getElementById("ttsCard").classList.add("show"); } }
+    else if (e.kind === "idle") { document.getElementById("ttsCard").classList.remove("show"); }
+    else if (e.kind === "clip") showAlert("KLIP ALINDI", e.text);
+    else if (e.kind === "poll_state") renderPoll(e.poll);
+    else if (e.kind === "goal_state") renderGoal(e.goal);
+    else if (e.kind === "poll") showAlert("ANKET", e.text);
+    else if (e.kind === "alert") showAlert("BILDIRIM", e.text);
+    else if (e.kind === "counters") renderCounters(e.counters);
+    else if (e.kind === "latest") renderLatest(e.latest);
+    else if (e.kind === "timer") renderTimer(e.timer);
+    else if (e.kind === "emote") spawnEmote(e.text);
+    else if (e.kind === "chat") pushChat(e.user || "Izleyici", e.text);
+  }
+
+  // Hydrate immediately from latest snapshot
+  fetch("/api/state").then((r) => r.json()).then((st) => {
+    applyStyle(st.style);
+    if (st.goal) renderGoal(st.goal);
+    if (st.poll) renderPoll(st.poll);
+    if (ONLY === "counter") renderCounters(st.counters);
+    if (ONLY === "latest") renderLatest(st.latest);
+    if (ONLY === "timer") renderTimer(st.timer);
+  }).catch(() => {});
+
+  function connect() {
+    const es = new EventSource("/events");
+    es.onmessage = (ev) => { try { handleEvent(JSON.parse(ev.data)); } catch {} };
+    es.onerror = () => { es.close(); setTimeout(connect, 2000); };
+  }
+  connect();
+</script>
+</body>
+</html>
+"##;
+
+const STUDIO_HTML: &str = r##"<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<title>KickHelper Overlay Studio</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: #0a0c0e; color: #eef2f3; display: grid; grid-template-columns: 360px 1fr; height: 100vh; }
+  aside { background: #101417; border-right: 1px solid #262e36; padding: 16px; overflow-y: auto; }
+  main { padding: 16px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+  h1 { font-size: 18px; margin: 0 0 4px; color: #53fc18; }
+  h2 { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: #8e9ba6; margin: 14px 0 8px; }
+  label { display: flex; justify-content: space-between; font-size: 12px; color: #b5c0c9; margin: 8px 0 4px; }
+  input[type=text], select, input[type=color] { width: 100%; background: #1a1f24; color: #eef2f3; border: 1px solid #303a44; border-radius: 7px; padding: 6px 8px; }
+  input[type=range] { width: 100%; accent-color: #53fc18; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; }
+  button { background: #1a1f24; color: #eef2f3; border: 1px solid #34404a; border-radius: 7px; padding: 6px 10px; cursor: pointer; font-weight: 600; font-size: 12px; }
+  button.primary { background: #53fc18; color: #061102; border-color: #53fc18; }
+  .preview { position: relative; width: 100%; aspect-ratio: 16 / 9; background: radial-gradient(circle at 30% 20%, #1d2830, #0b0e11); border: 1px solid #2b353e; border-radius: 12px; overflow: hidden; }
+  .preview iframe { width: 100%; height: 100%; border: 0; background: transparent; }
+  .widgets { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .wcard { background: #13171b; border: 1px solid #262e36; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .wcard b { font-size: 13px; color: #53fc18; }
+  .wcard small { color: #8e9ba6; font-size: 11px; }
+</style>
+</head>
+<body>
+  <aside>
+    <h1>KickHelper Overlay Studio</h1>
+    <small style="color:#8e9ba6">Canli stil ve widget kontrol paneli</small>
+    <h2>Look (Ortak Gorunum)</h2>
+    <label>Stil Sablonu</label>
+    <select id="preset">
+      <option value="clean">Clean</option><option value="glass">Glass</option><option value="bare">Bare</option><option value="block">Block</option><option value="pill">Pill</option>
+    </select>
+    <label>Vurgu Rengi <span id="accentVal">#53fc18</span></label>
+    <input id="accent" type="color" value="#53fc18" />
+    <label>Yazi Rengi</label>
+    <input id="text_color" type="color" value="#ffffff" />
+    <label>Arka Plan Opaklik <span id="opVal">90%</span></label>
+    <input id="bg_opacity" type="range" min="0" max="1" step="0.05" value="0.9" />
+    <label>Yazi Tipi</label>
+    <select id="font">
+      <option>Inter</option><option>Montserrat</option><option>Poppins</option><option>Rubik</option><option>Orbitron</option><option>Bebas Neue</option><option>Press Start 2P</option>
+    </select>
+    <label>Yazi Boyutu <span id="fsVal">19px</span></label>
+    <input id="font_size" type="range" min="12" max="34" value="19" />
+    <label>Olcek (%) <span id="szVal">100%</span></label>
+    <input id="size_pct" type="range" min="60" max="160" value="100" />
+    <label>Kose Yuvarlaklik <span id="radVal">14px</span></label>
+    <input id="radius" type="range" min="0" max="28" value="14" />
+    <label>Konum (9'lu Izgara)</label>
+    <select id="position">
+      <option value="top-left">Sol Ust</option><option value="top-center">Orta Ust</option><option value="top-right">Sag Ust</option>
+      <option value="center-left">Sol Orta</option><option value="center">Tam Orta</option><option value="center-right">Sag Orta</option>
+      <option value="bottom-left" selected>Sol Alt</option><option value="bottom-center">Orta Alt</option><option value="bottom-right">Sag Alt</option>
+    </select>
+    <label>Animasyon</label>
+    <select id="animation"><option value="on">Acik (On)</option><option value="calm">Sakin (Calm)</option><option value="off">Kapali (Off)</option></select>
+    <label>Animasyon Yonu</label>
+    <select id="anim_dir"><option value="up">Yukari</option><option value="down">Asagi</option><option value="left">Soldan</option><option value="right">Sagdan</option><option value="fade">Soluklasma</option></select>
+    <label>Bildirim Suresi (sn) <span id="durVal">5s</span></label>
+    <input id="alert_duration_secs" type="range" min="2" max="15" value="5" />
+    <div style="margin-top:12px"><button class="primary" style="width:100%" onclick="saveStyle()">OBS'e Canli Uygula</button></div>
+    <h2>Hizli Test Olaylari</h2>
+    <div class="row">
+      <button onclick="fireTest('tts')">TTS</button>
+      <button onclick="fireTest('follow')">Follow</button>
+      <button onclick="fireTest('sub')">Sub</button>
+      <button onclick="fireTest('clip')">Klip</button>
+      <button onclick="fireTest('chat')">Chat</button>
+      <button onclick="fireTest('emote')">Emote</button>
+      <button onclick="fireTest('death')">+Olum</button>
+      <button onclick="fireTest('win')">+Win</button>
+      <button onclick="fireTest('loss')">+Loss</button>
+      <button onclick="fireTest('timer_start')">Sayac Baslat</button>
+      <button onclick="fireTest('timer_pause')">Duraklat</button>
+    </div>
+  </aside>
+  <main>
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <strong style="font-size:14px">Canli Onizleme (1920x1080)</strong>
+      <select id="previewRoute" style="width:220px" onchange="document.getElementById('pv').src=this.value">
+        <option value="/">Tumu (Birlesik)</option><option value="/tts">TTS</option><option value="/alert">Alerts</option><option value="/poll">Anket</option>
+        <option value="/goal">Hedef</option><option value="/chat">Chat Overlay</option><option value="/latest">Latest Follow/Sub</option>
+        <option value="/feed">Event List</option><option value="/ticker">Event Ticker</option><option value="/counter">Sayaclar (W/L & Olum)</option>
+        <option value="/timer">Subathon / Sayac</option><option value="/emote-wall">Emote Wall</option>
+      </select>
+    </div>
+    <div class="preview"><iframe id="pv" src="/"></iframe></div>
+    <h2>Ayri OBS Tarayici Kaynaklari (Copy URL)</h2>
+    <div class="widgets" id="widgetGrid"></div>
+  </main>
+<script>
+  const WIDGETS = [
+    ["Tumu (Birlesik)", "/", "1920x1080"],
+    ["Canli TTS", "/tts", "500x200"],
+    ["Stream Alerts", "/alert", "800x400"],
+    ["Canli Anket", "/poll", "500x300"],
+    ["Hedef Cubugu", "/goal", "600x140"],
+    ["Chat Overlay", "/chat", "450x600"],
+    ["Latest Follow / Sub", "/latest", "420x140"],
+    ["Event List", "/feed", "540x340"],
+    ["Event Ticker", "/ticker", "1920x60"],
+    ["Sayaclar (W/L & Olum)", "/counter", "460x100"],
+    ["Countdown / Subathon", "/timer", "400x170"],
+    ["Emote Wall", "/emote-wall", "1920x1080"],
+  ];
+  const base = location.origin;
+  document.getElementById("widgetGrid").innerHTML = WIDGETS.map(([name, path, dim]) =>
+    `<div class="wcard"><b>${name}</b><small>Onerilen: ${dim}</small><small>${base}${path}</small>
+     <div class="row"><button class="primary" onclick="navigator.clipboard.writeText('${base}${path}')">Copy URL</button>
+     <button onclick="document.getElementById('pv').src='${path}';document.getElementById('previewRoute').value='${path}'">Onizle</button></div></div>`
+  ).join("");
+
+  function readStyle() {
+    return {
+      preset: document.getElementById("preset").value,
+      accent: document.getElementById("accent").value,
+      text_color: document.getElementById("text_color").value,
+      bg_color: "#0c1012",
+      bg_opacity: parseFloat(document.getElementById("bg_opacity").value),
+      font: document.getElementById("font").value,
+      font_size: parseInt(document.getElementById("font_size").value, 10),
+      size_pct: parseInt(document.getElementById("size_pct").value, 10),
+      radius: parseInt(document.getElementById("radius").value, 10),
+      position: document.getElementById("position").value,
+      animation: document.getElementById("animation").value,
+      anim_dir: document.getElementById("anim_dir").value,
+      alert_duration_secs: parseInt(document.getElementById("alert_duration_secs").value, 10),
+      goal_auto_raise: false,
+      goal_show_percent: true,
+      show_popup: true,
+    };
+  }
+  ["accent","bg_opacity","font_size","size_pct","radius","alert_duration_secs"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", () => {
+      document.getElementById("accentVal").textContent = document.getElementById("accent").value;
+      document.getElementById("opVal").textContent = Math.round(document.getElementById("bg_opacity").value * 100) + "%";
+      document.getElementById("fsVal").textContent = document.getElementById("font_size").value + "px";
+      document.getElementById("szVal").textContent = document.getElementById("size_pct").value + "%";
+      document.getElementById("radVal").textContent = document.getElementById("radius").value + "px";
+      document.getElementById("durVal").textContent = document.getElementById("alert_duration_secs").value + "s";
+      saveStyle();
+    });
+  });
+  ["preset","text_color","font","position","animation","anim_dir"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", saveStyle);
+  });
+  function saveStyle() {
+    fetch("/api/style", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(readStyle()) });
+  }
+  function fireTest(kind) {
+    fetch("/api/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind }) });
+  }
+</script>
+</body>
+</html>
+"##;
 
 pub async fn run_overlay_server(
     port: u16,
@@ -303,7 +746,31 @@ pub async fn run_overlay_server(
 ) -> Result<()> {
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr).await?;
-    info!("OBS Overlay server running at http://{addr}");
+    let snapshot = Arc::new(Mutex::new(OverlaySnapshot::default()));
+    info!("OBS Overlay & Studio running at http://{addr} (studio: http://{addr}/studio)");
+
+    // Track broadcast events inside snapshot so late-joining OBS sources hydrate immediately.
+    let mut snap_rx = tx.subscribe();
+    let snap_ref = Arc::clone(&snapshot);
+    let mut snap_shut = shutdown.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = snap_shut.changed() => { if *snap_shut.borrow() { break; } }
+                ev = snap_rx.recv() => {
+                    if let Ok(e) = ev {
+                        let mut st = snap_ref.lock().unwrap();
+                        if let Some(s) = e.style { st.style = s; }
+                        if let Some(g) = e.goal { st.goal = Some(g); }
+                        if let Some(p) = e.poll { st.poll = Some(p); }
+                        if let Some(c) = e.counters { st.counters = c; }
+                        if let Some(l) = e.latest { st.latest = l; }
+                        if let Some(t) = e.timer { st.timer = t; }
+                    }
+                }
+            }
+        }
+    });
 
     loop {
         tokio::select! {
@@ -320,33 +787,37 @@ pub async fn run_overlay_server(
                         continue;
                     }
                 };
+                let tx = tx.clone();
                 let mut rx = tx.subscribe();
                 let mut shut = shutdown.clone();
+                let snap = Arc::clone(&snapshot);
                 tokio::spawn(async move {
-                    let mut req_buf = [0u8; 1024];
+                    let mut req_buf = [0u8; 8192];
                     let n = match stream.read(&mut req_buf).await {
                         Ok(n) if n > 0 => n,
                         _ => return,
                     };
-                    let req_line = String::from_utf8_lossy(&req_buf[..n]);
-                    if req_line.starts_with("GET /events") {
+                    let req_raw = String::from_utf8_lossy(&req_buf[..n]);
+                    let first_line = req_raw.lines().next().unwrap_or_default();
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+                    let body_str = req_raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+
+                    if path == "/events" || path == "/stream" {
                         let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
                         if stream.write_all(header.as_bytes()).await.is_err() {
                             return;
                         }
                         loop {
                             tokio::select! {
-                                _ = shut.changed() => {
-                                    if *shut.borrow() { break; }
-                                }
+                                _ = shut.changed() => { if *shut.borrow() { break; } }
                                 ev = rx.recv() => {
                                     match ev {
                                         Ok(payload) => {
                                             if let Ok(json) = serde_json::to_string(&payload) {
                                                 let frame = format!("data: {json}\n\n");
-                                                if stream.write_all(frame.as_bytes()).await.is_err() {
-                                                    break;
-                                                }
+                                                if stream.write_all(frame.as_bytes()).await.is_err() { break; }
                                             }
                                         }
                                         Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -355,8 +826,79 @@ pub async fn run_overlay_server(
                                 }
                             }
                         }
+                    } else if path == "/api/state" {
+                        let json = serde_json::to_string(&*snap.lock().unwrap()).unwrap_or_else(|_| "{}".to_string());
+                        let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", json.len());
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(json.as_bytes()).await;
+                    } else if method == "POST" && path == "/api/style" {
+                        if let Ok(style) = serde_json::from_str::<OverlayStyle>(body_str) {
+                            snap.lock().unwrap().style = style.clone();
+                            let _ = tx.send(OverlayEvent::style_state(style));
+                        }
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+                    } else if method == "POST" && path == "/api/test" {
+                        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+                        let kind = v.get("kind").and_then(serde_json::Value::as_str).unwrap_or("");
+                        match kind {
+                            "tts" => { let _ = tx.send(OverlayEvent::new("tts", "BayGorunmez \"KickHelper Overlay Studio calisiyor!\" dedi")); }
+                            "follow" => {
+                                let mut s = snap.lock().unwrap();
+                                s.latest.follower = "TestIzleyici".to_string();
+                                s.counters.followers += 1;
+                                let _ = tx.send(OverlayEvent::latest_state(s.latest.clone()));
+                                let _ = tx.send(OverlayEvent::counters_state(s.counters.clone()));
+                                let _ = tx.send(OverlayEvent::new("alert", "TestIzleyici takip etti!"));
+                            }
+                            "sub" => {
+                                let mut s = snap.lock().unwrap();
+                                s.latest.sub = "TestAbone".to_string();
+                                s.counters.subs += 1;
+                                let _ = tx.send(OverlayEvent::latest_state(s.latest.clone()));
+                                let _ = tx.send(OverlayEvent::counters_state(s.counters.clone()));
+                                let _ = tx.send(OverlayEvent::new("alert", "TestAbone abone oldu!"));
+                            }
+                            "clip" => { let _ = tx.send(OverlayEvent::new("clip", "Minecraft (Test Klip)")); }
+                            "chat" => { let _ = tx.send(OverlayEvent::chat_msg("TestIzleyici", "Selam yayin, overlay efsane!", "vip")); }
+                            "emote" => { let _ = tx.send(OverlayEvent::emote("GG")); }
+                            "death" => {
+                                let mut s = snap.lock().unwrap();
+                                s.counters.deaths += 1;
+                                let _ = tx.send(OverlayEvent::counters_state(s.counters.clone()));
+                            }
+                            "win" => {
+                                let mut s = snap.lock().unwrap();
+                                s.counters.wins += 1;
+                                let _ = tx.send(OverlayEvent::counters_state(s.counters.clone()));
+                            }
+                            "loss" => {
+                                let mut s = snap.lock().unwrap();
+                                s.counters.losses += 1;
+                                let _ = tx.send(OverlayEvent::counters_state(s.counters.clone()));
+                            }
+                            "timer_start" => {
+                                let mut s = snap.lock().unwrap();
+                                s.timer.running = true;
+                                let _ = tx.send(OverlayEvent::timer_state(s.timer.clone()));
+                            }
+                            "timer_pause" => {
+                                let mut s = snap.lock().unwrap();
+                                s.timer.running = false;
+                                let _ = tx.send(OverlayEvent::timer_state(s.timer.clone()));
+                            }
+                            _ => {}
+                        }
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+                    } else if path == "/studio" || path == "/studio/" {
+                        let body = STUDIO_HTML.as_bytes();
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(body).await;
                     } else {
-                        let body = OVERLAY_HTML.as_bytes();
+                        let body = WIDGET_HTML.as_bytes();
                         let header = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
@@ -369,4 +911,18 @@ pub async fn run_overlay_server(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OverlayStyle;
+
+    #[test]
+    fn overlay_style_defaults_are_valid() {
+        let s = OverlayStyle::default();
+        assert_eq!(s.preset, "clean");
+        assert_eq!(s.accent, "#53fc18");
+        assert_eq!(s.position, "bottom-left");
+        assert!((0.0..=1.0).contains(&s.bg_opacity));
+    }
 }
