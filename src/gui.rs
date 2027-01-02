@@ -2364,182 +2364,15 @@ impl eframe::App for KickTtsApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
 
-        if self.tray_icon.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
-
-        let mut settings_changed = false;
-
-        // Top header bar
-        egui::Panel::top("top_header")
-            .frame(
-                egui::Frame::NONE
-                    .fill(SIDEBAR_BG)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .inner_margin(Margin::symmetric(16, 10)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(11.0, 26.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(4), ACCENT);
-                    ui.add_space(6.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(
-                            RichText::new("KickHelper")
-                                .size(16.5)
-                                .strong()
-                                .color(TEXT),
-                        );
-                        ui.label(
-                            RichText::new("EMA Lightning TTS, Klip & Yayin")
-                                .size(10.5)
-                                .color(MUTED),
-                        );
-                    });
-
-                    ui.add_space(20.0);
-
-                    egui::Frame::NONE
-                        .fill(BG)
-                        .stroke(Stroke::new(1.0, BORDER))
-                        .corner_radius(CornerRadius::same(9))
-                        .inner_margin(Margin::same(3))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                if tab_button(ui, "Kick TTS", self.tab == ActiveTab::KickTts, false)
-                                    .clicked()
-                                {
-                                    self.tab = ActiveTab::KickTts;
-                                }
-                                let rec = self.clip_engine.is_buffering();
-                                let label = if rec { "Klip Alici ●" } else { "Klip Alici" };
-                                if tab_button(ui, label, self.tab == ActiveTab::Clipper, rec)
-                                    .clicked()
-                                {
-                                    self.tab = ActiveTab::Clipper;
-                                }
-                                if tab_button(ui, "Yayin", self.tab == ActiveTab::Growth, false)
-                                    .clicked()
-                                {
-                                    self.tab = ActiveTab::Growth;
-                                }
-                            });
-                        });
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(room) = self.connected_room {
-                            status_pill(ui, &format!("Kick #{room}"), ACCENT, ACCENT_DIM);
-                        } else {
-                            status_pill(ui, "Bagli degil", MUTED, CARD);
-                        }
-                        if self.live_stats.is_live {
-                            ui.add_space(6.0);
-                            let cat = if self.live_stats.category_name.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" • {}", self.live_stats.category_name)
-                            };
-                            let uptime = self
-                                .live_stats
-                                .started_at
-                                .as_deref()
-                                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                                .map(|dt| {
-                                    let secs = (chrono::Utc::now() - dt.with_timezone(&chrono::Utc))
-                                        .num_seconds()
-                                        .max(0);
-                                    format!(" • {}s{}d", secs / 3600, (secs % 3600) / 60)
-                                })
-                                .unwrap_or_default();
-                            let pill_resp = status_pill(
-                                ui,
-                                &format!(
-                                    "CANLI {} izleyici{cat}{uptime}",
-                                    self.live_stats.viewer_count
-                                ),
-                                DANGER,
-                                DANGER_DIM,
-                            );
-                            if !self.live_stats.stream_title.is_empty() {
-                                let _ = pill_resp;
-                            }
-                        }
-                        ui.add_space(6.0);
-                        if self.model_ready {
-                            status_pill(ui, "EMA Hazir", ACCENT, ACCENT_DIM);
-                        } else {
-                            status_pill(ui, &self.model_status, WARN, WARN_DIM);
-                        }
-                    });
-                });
-            });
-
-        // Fixed left sidebar for controls
-        egui::Panel::left("left_sidebar")
-            .exact_size(396.0)
-            .resizable(false)
-            .frame(
-                egui::Frame::NONE
-                    .fill(SIDEBAR_BG)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .inner_margin(Margin::symmetric(12, 10)),
-            )
-            .show(ui, |ui| {
-                ui.spacing_mut().scroll.floating = false;
-                ui.spacing_mut().scroll.bar_width = 8.0;
-                egui::ScrollArea::vertical()
-                    .id_salt(match self.tab {
-                        ActiveTab::KickTts => "tts_sidebar_scroll",
-                        ActiveTab::Clipper => "clip_sidebar_scroll",
-                        ActiveTab::Growth => "growth_sidebar_scroll",
-                    })
-                    .auto_shrink([false, false])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                    .show(ui, |ui| {
-                        ui.add_space(2.0);
-                        match self.tab {
-                            ActiveTab::KickTts => settings_changed = self.render_tts_sidebar(ui),
-                            ActiveTab::Clipper => self.render_clipper_sidebar(ui),
-                            ActiveTab::Growth => settings_changed = self.render_growth_sidebar(ui),
-                        }
-                        ui.add_space(12.0);
-                    });
-            });
-
-        // Main right content area
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(BG).inner_margin(Margin::same(16)))
-            .show(ui, |ui| match self.tab {
-                ActiveTab::KickTts => self.render_tts_main(ui),
-                ActiveTab::Clipper => self.render_clipper_main(ui),
-                ActiveTab::Growth => {
-                    ui.spacing_mut().scroll.floating = false;
-                    ui.spacing_mut().scroll.bar_width = 8.0;
-                    egui::ScrollArea::vertical()
-                        .id_salt("growth_main_scroll")
-                        .auto_shrink([false, false])
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
-                        )
-                        .show(ui, |ui| {
-                            self.render_growth_main(ui);
-                            ui.add_space(16.0);
-                        });
-                }
-            });
-
-        if settings_changed {
-            self.sync_settings();
-            self.persist_session();
-        }
+        // Headless web-only mode: keep native viewport permanently hidden and render no UI.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         if self.clip_engine.is_buffering()
             || self.clip_engine.is_enrolling_keyword()
             || !self.pending_clips.is_empty()
         {
-            ui.ctx().request_repaint_after(Duration::from_millis(120));
+            ctx.request_repaint_after(Duration::from_millis(120));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
 }
@@ -7177,8 +7010,8 @@ pub fn run_gui(cfg: AppConfig) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("KickHelper")
-            .with_inner_size([1120.0, 760.0])
-            .with_min_inner_size([860.0, 520.0])
+            .with_inner_size([1.0, 1.0])
+            .with_taskbar(false)
             .with_visible(false),
         ..Default::default()
     };
