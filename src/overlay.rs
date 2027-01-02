@@ -829,6 +829,20 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             </div>
           </div>
           <div class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:6px">
+              <h2 style="margin:0">Ortak Yayin TTS (Coklu Kanal)</h2>
+              <span class="pill" id="costreamBadge">Kapali</span>
+            </div>
+            <label class="chk"><input id="chkCostream" type="checkbox" /> Ortak yayin TTS aktif (en fazla 5 kanal)</label>
+            <label class="chk"><input id="chkCostreamPrefix" type="checkbox" checked /> Okurken kanal adini soyle</label>
+            <label>Partner Kick Kanallari (virgulle slug veya ID)</label>
+            <input id="costreamChannels" type="text" placeholder="arkadas1, arkadas2" />
+            <div class="row" style="margin-top:8px">
+              <button class="btn primary" style="width:100%" onclick="syncCostream()">Ortak Yayini Uygula</button>
+            </div>
+            <div id="costreamStatus" class="status" style="margin-top:4px"></div>
+          </div>
+          <div class="card">
             <h2>TTS &amp; Ses Ayarlari</h2>
             <label>Ses Seviyesi <span id="volVal">100%</span></label>
             <input id="ttsVol" type="range" min="0" max="2" step="0.05" value="1" oninput="syncTts()" />
@@ -1175,6 +1189,16 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     apiAction({ action: "bot_action", text: cmd.trim() });
     document.getElementById("modStatus").textContent = "Gonderildi: " + cmd.trim();
   }
+  function syncCostream() {
+    const enabled = document.getElementById("chkCostream").checked;
+    const prefix = document.getElementById("chkCostreamPrefix").checked;
+    const channels = document.getElementById("costreamChannels").value.trim();
+    apiAction({
+      action: "costream_sync",
+      settings: { costream_enabled: enabled, costream_prefix: prefix, costream_channels: channels },
+    });
+    document.getElementById("costreamStatus").textContent = enabled ? "Baglaniyor: " + (channels || "-") : "Ortak yayin kapatildi";
+  }
 
   let hydrated = false;
   function pollApp() {
@@ -1187,6 +1211,11 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       if (ex.has_client_secret) document.getElementById("botCsec").placeholder = "Kayitli (gizli)";
       document.getElementById("navLive").textContent = ex.stream_is_live ? "Yayin: CANLI" : "Yayin: Kapali";
       document.getElementById("navBuf").textContent = ex.clip_buffering ? "Buffer: KAYITTA" : "Buffer: Kapali";
+      const cb = document.getElementById("costreamBadge");
+      if (cb) {
+        const cnt = (ex.costream_channels || "").split(/[,;\n]/).map((s) => s.trim()).filter(Boolean).length;
+        cb.textContent = ex.costream_enabled && cnt > 0 ? `Aktif (${cnt})` : "Kapali";
+      }
       document.getElementById("liveBadge").textContent = a.chatroom_id ? `#${a.chatroom_id}` : "Bekliyor";
       document.getElementById("clipRam").textContent = (ex.clip_ram_mb || 0).toFixed(1) + " MB";
       document.getElementById("clipFrames").textContent = String(ex.clip_frames || 0);
@@ -1212,6 +1241,9 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       if (typeof ex.vip_speed_mult === "number") { document.getElementById("vipSpd").value = ex.vip_speed_mult; document.getElementById("vipVal").textContent = ex.vip_speed_mult.toFixed(2) + "x"; }
       if (typeof ex.ducking_level === "number") { document.getElementById("duckLvl").value = ex.ducking_level; document.getElementById("duckLvlVal").textContent = Math.round(ex.ducking_level * 100) + "%"; }
       document.getElementById("chkAlerts").checked = ex.alerts_enabled !== false;
+      document.getElementById("chkCostream").checked = !!ex.costream_enabled;
+      document.getElementById("chkCostreamPrefix").checked = ex.costream_prefix !== false;
+      if (ex.costream_channels) document.getElementById("costreamChannels").value = ex.costream_channels;
       if (ex.tts_perms) {
         document.getElementById("pBroad").checked = !!ex.tts_perms.broadcaster;
         document.getElementById("pMod").checked = !!ex.tts_perms.moderator;

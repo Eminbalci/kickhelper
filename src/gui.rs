@@ -292,6 +292,26 @@ enum BackendCmd {
         cfg: SttConfig,
         video_path: PathBuf,
     },
+    SyncCostream {
+        enabled: bool,
+        channels_csv: String,
+        prefix: bool,
+    },
+}
+
+fn parse_costream_channels(csv: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in csv.split([',', '\n', ';']) {
+        let slug = raw.trim().trim_start_matches('@').to_lowercase();
+        if slug.is_empty() || out.contains(&slug) {
+            continue;
+        }
+        out.push(slug);
+        if out.len() >= 5 {
+            break;
+        }
+    }
+    out
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -311,6 +331,9 @@ struct SavedSession {
     ducking_enabled: bool,
     ducking_level: f32,
     alerts_enabled: bool,
+    costream_enabled: bool,
+    costream_channels: String,
+    costream_prefix: bool,
     // Clip settings
     clip_output_dir: String,
     clip_delay_secs: f32,
@@ -399,6 +422,9 @@ impl Default for SavedSession {
             ducking_enabled: false,
             ducking_level: 0.35,
             alerts_enabled: true,
+            costream_enabled: false,
+            costream_channels: String::new(),
+            costream_prefix: true,
             clip_output_dir: String::new(),
             clip_delay_secs: 10.0,
             clip_hotkey_vk: def_clip.hotkey_vk,
@@ -794,6 +820,9 @@ struct KickTtsApp {
     ducking_enabled: bool,
     ducking_level: f32,
     alerts_enabled: bool,
+    costream_enabled: bool,
+    costream_channels: String,
+    costream_prefix: bool,
 
     test_text: String,
     now_speaking: Option<String>,
@@ -1042,6 +1071,13 @@ impl KickTtsApp {
                 chatroom_id: initial_room,
             });
         }
+        if saved.costream_enabled && !saved.costream_channels.trim().is_empty() {
+            let _ = cmd_tx.send(BackendCmd::SyncCostream {
+                enabled: true,
+                channels_csv: saved.costream_channels.clone(),
+                prefix: saved.costream_prefix,
+            });
+        }
         let _ = cmd_tx.send(BackendCmd::StartOverlay(saved.overlay_port));
         let launch_port = saved.overlay_port;
         std::thread::spawn(move || {
@@ -1104,6 +1140,9 @@ impl KickTtsApp {
             ducking_enabled: saved.ducking_enabled,
             ducking_level: saved.ducking_level.clamp(0.05, 0.95),
             alerts_enabled: saved.alerts_enabled,
+            costream_enabled: saved.costream_enabled,
+            costream_channels: saved.costream_channels,
+            costream_prefix: saved.costream_prefix,
             test_text: "Merhaba yayin! EMA Lightning Rust masaustu arayuzunden calisiyor."
                 .to_string(),
             now_speaking: None,
@@ -1248,6 +1287,9 @@ impl KickTtsApp {
             ducking_enabled: self.ducking_enabled,
             ducking_level: self.ducking_level,
             alerts_enabled: self.alerts_enabled,
+            costream_enabled: self.costream_enabled,
+            costream_channels: self.costream_channels.trim().to_string(),
+            costream_prefix: self.costream_prefix,
             clip_output_dir: self.clip_output_text.trim().to_string(),
             clip_delay_secs: self.clip_delay_secs,
             clip_hotkey_vk: self.clip_cfg.hotkey_vk,
@@ -1433,6 +1475,9 @@ impl KickTtsApp {
         ex.insert("vip_speed_mult".into(), serde_json::json!(self.vip_speed_mult));
         ex.insert("ducking_level".into(), serde_json::json!(self.ducking_level));
         ex.insert("alerts_enabled".into(), serde_json::json!(self.alerts_enabled));
+        ex.insert("costream_enabled".into(), serde_json::json!(self.costream_enabled));
+        ex.insert("costream_channels".into(), serde_json::json!(self.costream_channels));
+        ex.insert("costream_prefix".into(), serde_json::json!(self.costream_prefix));
         ex.insert("tts_perms".into(), serde_json::json!(self.tts_perms));
         ex.insert("banned_words".into(), serde_json::json!(self.banned_words_csv));
         ex.insert("blacklist_users".into(), serde_json::json!(self.blacklist_users_csv));
@@ -1493,6 +1538,9 @@ impl KickTtsApp {
                     if let Some(v) = obj.get("vip_speed_mult").and_then(|x| x.as_f64()) { self.vip_speed_mult = (v as f32).clamp(0.5, 2.0); }
                     if let Some(v) = obj.get("ducking_level").and_then(|x| x.as_f64()) { self.ducking_level = (v as f32).clamp(0.05, 0.95); }
                     if let Some(v) = obj.get("alerts_enabled").and_then(|x| x.as_bool()) { self.alerts_enabled = v; }
+                    if let Some(v) = obj.get("costream_enabled").and_then(|x| x.as_bool()) { self.costream_enabled = v; }
+                    if let Some(v) = obj.get("costream_channels").and_then(|x| x.as_str()) { self.costream_channels = v.to_string(); }
+                    if let Some(v) = obj.get("costream_prefix").and_then(|x| x.as_bool()) { self.costream_prefix = v; }
                     if let Some(v) = obj.get("tts_perms") {
                         if let Ok(p) = serde_json::from_value::<RolePermissions>(v.clone()) {
                             self.tts_perms = p;
@@ -1626,6 +1674,20 @@ impl KickTtsApp {
                 self.windows_autostart = enabled;
                 set_windows_autostart(enabled);
                 self.sync_web_state();
+            }
+            "costream_sync" => {
+                if let Some(obj) = act.settings.as_object() {
+                    if let Some(v) = obj.get("costream_enabled").and_then(|x| x.as_bool()) { self.costream_enabled = v; }
+                    if let Some(v) = obj.get("costream_channels").and_then(|x| x.as_str()) { self.costream_channels = v.to_string(); }
+                    if let Some(v) = obj.get("costream_prefix").and_then(|x| x.as_bool()) { self.costream_prefix = v; }
+                }
+                self.persist_session();
+                self.sync_web_state();
+                let _ = self.cmd_tx.send(BackendCmd::SyncCostream {
+                    enabled: self.costream_enabled,
+                    channels_csv: self.costream_channels.clone(),
+                    prefix: self.costream_prefix,
+                });
             }
             "refresh_token" => {
                 if !self.chat_bot_client_id.is_empty()
@@ -5683,6 +5745,7 @@ async fn run_backend(
     let mut ws_shutdown: Option<watch::Sender<bool>> = None;
     let mut ws_task: Option<JoinHandle<()>> = None;
     let mut chat_task: Option<JoinHandle<()>> = None;
+    let mut costream_tasks: Vec<(watch::Sender<bool>, JoinHandle<()>, JoinHandle<()>)> = Vec::new();
     let mut overlay_shutdown: Option<watch::Sender<bool>> = None;
 
     let stop_connection = |ws_shutdown: &mut Option<watch::Sender<bool>>,
@@ -6473,6 +6536,122 @@ async fn run_backend(
                     tag: "bilgi",
                 }));
             }
+            BackendCmd::SyncCostream {
+                enabled,
+                channels_csv,
+                prefix,
+            } => {
+                for (tx, ws_t, msg_t) in costream_tasks.drain(..) {
+                    let _ = tx.send(true);
+                    ws_t.abort();
+                    msg_t.abort();
+                }
+                if !enabled {
+                    send_ui(UiMsg::Feed(FeedEntry {
+                        kind: FeedKind::System,
+                        user: "Ortak".to_string(),
+                        text: "Ortak yayin TTS kapatildi.".to_string(),
+                        tag: "ortak",
+                    }));
+                    continue;
+                }
+                let partners = parse_costream_channels(&channels_csv);
+                if partners.is_empty() {
+                    continue;
+                }
+                for partner in partners {
+                    let room_id = match partner.parse::<u64>() {
+                        Ok(id) => id,
+                        Err(_) => match fetch_chatroom_id(&partner).await {
+                            Ok(id) => id,
+                            Err(err) => {
+                                send_ui(UiMsg::Feed(FeedEntry {
+                                    kind: FeedKind::Error,
+                                    user: "Ortak".to_string(),
+                                    text: format!("{partner} chatroom bulunamadi: {err}"),
+                                    tag: "hata",
+                                }));
+                                continue;
+                            }
+                        },
+                    };
+                    let (sh_tx, sh_rx) = watch::channel(false);
+                    let (ev_tx, mut ev_rx) = mpsc::channel::<KickEvent>(64);
+                    let ws_url = cfg.ws_url.clone();
+                    let ws_t = tokio::spawn(async move {
+                        listen_forever(room_id, &ws_url, ev_tx, sh_rx).await;
+                    });
+                    let c_settings = Arc::clone(&live_settings);
+                    let c_tts = tts_tx.clone();
+                    let c_overlay = overlay_tx.clone();
+                    let c_ui = ui_tx.clone();
+                    let c_ctx = ctx.clone();
+                    let c_label = partner.clone();
+                    let msg_t = tokio::spawn(async move {
+                        while let Some(ev) = ev_rx.recv().await {
+                            if let KickEvent::Chat(msg) = ev {
+                                let (muted, perms, read_u, vip_mult, banned_csv, black_csv) = {
+                                    let s = c_settings.lock().unwrap();
+                                    (
+                                        s.muted,
+                                        s.tts_perms,
+                                        s.read_username,
+                                        s.vip_speed_mult,
+                                        s.banned_words_csv.clone(),
+                                        s.blacklist_users_csv.clone(),
+                                    )
+                                };
+                                let user_l = msg.username.to_lowercase();
+                                let blacklisted = black_csv
+                                    .split(',')
+                                    .map(|u| u.trim().to_lowercase())
+                                    .any(|u| !u.is_empty() && u == user_l);
+                                if blacklisted || BannedWordFilter::from_csv(&banned_csv).is_blocked(&msg.content) {
+                                    continue;
+                                }
+                                let display_user = format!("[{c_label}] {}", msg.username);
+                                let _ = c_overlay.send(OverlayEvent::chat_msg(
+                                    display_user.clone(),
+                                    msg.content.clone(),
+                                    "ortak",
+                                ));
+                                let _ = c_ui.send(UiMsg::Feed(FeedEntry {
+                                    kind: FeedKind::Chat,
+                                    user: display_user,
+                                    text: msg.content.clone(),
+                                    tag: "ortak",
+                                }));
+                                c_ctx.request_repaint();
+                                if muted || !perms.allows(&msg) || msg.content.trim().starts_with('!') {
+                                    continue;
+                                }
+                                let spoken = match (prefix, read_u) {
+                                    (true, true) => format!("{c_label} kanalindan {}: {}", msg.username, msg.content.trim()),
+                                    (true, false) => format!("{c_label}: {}", msg.content.trim()),
+                                    (false, true) => format!("{}: {}", msg.username, msg.content.trim()),
+                                    (false, false) => msg.content.trim().to_string(),
+                                };
+                                let mult = if msg.is_vip || msg.is_moderator || msg.is_broadcaster {
+                                    vip_mult
+                                } else {
+                                    1.0
+                                };
+                                let _ = c_tts.try_send(TtsJob {
+                                    text: spoken,
+                                    speed_mult: mult,
+                                });
+                            }
+                        }
+                    });
+                    costream_tasks.push((sh_tx, ws_t, msg_t));
+                    send_ui(UiMsg::Feed(FeedEntry {
+                        kind: FeedKind::System,
+                        user: "Ortak".to_string(),
+                        text: format!("Ortak yayin baglandi: {partner} (#{room_id})"),
+                        tag: "ortak",
+                    }));
+                }
+            }
             BackendCmd::Disconnect => {
                 stop_connection(&mut ws_shutdown, &mut ws_task, &mut chat_task);
                 send_ui(UiMsg::KickDisconnected);
@@ -6598,7 +6777,8 @@ async fn run_backend(
                             }
                             "obs_save_replay" | "obs_start_replay" | "obs_set_scene"
                             | "update_settings" | "clip_start" | "clip_stop" | "clip_save"
-                            | "clip_calibrate" | "set_autostart" | "refresh_token" => {
+                            | "clip_calibrate" | "set_autostart" | "refresh_token"
+                            | "costream_sync" => {
                                 let _ = act_ui.send(UiMsg::WebActionPatch(act));
                             }
                             "bot_action" => {
