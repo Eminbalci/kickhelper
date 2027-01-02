@@ -109,6 +109,7 @@ enum UiMsg {
     SrtStatus(String, bool),
     TriggerPtt,
     ChatMessageId { key: String, id: String },
+    WebSettingsChanged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -994,6 +995,7 @@ impl KickTtsApp {
         let backend_sfx_cancel = Arc::clone(&sfx_cancel);
         let backend_cfg = cfg.clone();
 
+        let backend_cmd_tx = cmd_tx.clone();
         std::thread::Builder::new()
             .name("kick-tts-backend".to_string())
             .spawn(move || {
@@ -1006,6 +1008,7 @@ impl KickTtsApp {
                     backend_settings,
                     backend_stats,
                     backend_sfx_cancel,
+                    backend_cmd_tx,
                     cmd_rx,
                     backend_ui_tx,
                     ctx,
@@ -1962,6 +1965,28 @@ impl KickTtsApp {
                         self.chat_msg_ids.clear();
                     }
                     self.chat_msg_ids.insert(key, id);
+                }
+                UiMsg::WebSettingsChanged => {
+                    let (speed, vol, delay, read_u, greet, duck, muted) = {
+                        let s = self.live_settings.lock().unwrap();
+                        (
+                            s.speed,
+                            s.tts_volume,
+                            s.delay_seconds as f32,
+                            s.read_username,
+                            s.greeter_enabled,
+                            s.ducking_enabled,
+                            s.muted,
+                        )
+                    };
+                    self.speed = speed;
+                    self.tts_volume = vol;
+                    self.delay_seconds = delay;
+                    self.read_username = read_u;
+                    self.greeter_enabled = greet;
+                    self.ducking_enabled = duck;
+                    self.muted = muted;
+                    self.persist_session();
                 }
                 UiMsg::ExportStatus(status, is_err) => {
                     self.clip_status = status;
@@ -5366,6 +5391,7 @@ async fn run_backend(
     live_settings: Arc<Mutex<LiveSettings>>,
     stats: Arc<Mutex<StreamStats>>,
     sfx_cancel: Arc<AtomicBool>,
+    self_cmd_tx: mpsc::UnboundedSender<BackendCmd>,
     mut cmd_rx: mpsc::UnboundedReceiver<BackendCmd>,
     ui_tx: std::sync::mpsc::Sender<UiMsg>,
     ctx: egui::Context,
@@ -6393,6 +6419,7 @@ async fn run_backend(
                     }
                 }));
                 let act_settings = Arc::clone(&live_settings);
+                let act_cmd = self_cmd_tx.clone();
                 let act_tts = tts_tx.clone();
                 let act_cancel = Arc::clone(&cancel_flag);
                 let act_overlay = overlay_tx.clone();
@@ -6402,6 +6429,18 @@ async fn run_backend(
                 tokio::spawn(async move {
                     while let Some(act) = act_rx.recv().await {
                         match act.action.as_str() {
+                            "connect" => {
+                                let ch = act.channel.trim().to_string();
+                                act_state.lock().unwrap().channel = ch.clone();
+                                act_state.lock().unwrap().chatroom_id = act.chatroom_id;
+                                let _ = act_cmd.send(BackendCmd::Connect {
+                                    channel: ch,
+                                    chatroom_id: act.chatroom_id,
+                                });
+                            }
+                            "disconnect" => {
+                                let _ = act_cmd.send(BackendCmd::Disconnect);
+                            }
                             "speak" => {
                                 if !act.text.trim().is_empty() {
                                     let _ = act_tts.try_send(TtsJob {
@@ -6422,34 +6461,38 @@ async fn run_backend(
                                 if m {
                                     act_cancel.store(true, Ordering::Relaxed);
                                 }
+                                let _ = act_ui.send(UiMsg::WebSettingsChanged);
                             }
                             "set_tts" => {
-                                let mut s = act_settings.lock().unwrap();
-                                let mut st = act_state.lock().unwrap();
-                                if let Some(v) = act.speed {
-                                    s.speed = v.clamp(0.25, 4.0);
-                                    st.speed = s.speed;
+                                {
+                                    let mut s = act_settings.lock().unwrap();
+                                    let mut st = act_state.lock().unwrap();
+                                    if let Some(v) = act.speed {
+                                        s.speed = v.clamp(0.25, 4.0);
+                                        st.speed = s.speed;
+                                    }
+                                    if let Some(v) = act.tts_volume {
+                                        s.tts_volume = v.clamp(0.0, 2.0);
+                                        st.tts_volume = s.tts_volume;
+                                    }
+                                    if let Some(v) = act.delay_seconds {
+                                        s.delay_seconds = (v.clamp(0.0, 30.0)) as f64;
+                                        st.delay_seconds = s.delay_seconds as f32;
+                                    }
+                                    if let Some(v) = act.read_username {
+                                        s.read_username = v;
+                                        st.read_username = v;
+                                    }
+                                    if let Some(v) = act.greeter_enabled {
+                                        s.greeter_enabled = v;
+                                        st.greeter_enabled = v;
+                                    }
+                                    if let Some(v) = act.ducking_enabled {
+                                        s.ducking_enabled = v;
+                                        st.ducking_enabled = v;
+                                    }
                                 }
-                                if let Some(v) = act.tts_volume {
-                                    s.tts_volume = v.clamp(0.0, 2.0);
-                                    st.tts_volume = s.tts_volume;
-                                }
-                                if let Some(v) = act.delay_seconds {
-                                    s.delay_seconds = (v.clamp(0.0, 30.0)) as f64;
-                                    st.delay_seconds = s.delay_seconds as f32;
-                                }
-                                if let Some(v) = act.read_username {
-                                    s.read_username = v;
-                                    st.read_username = v;
-                                }
-                                if let Some(v) = act.greeter_enabled {
-                                    s.greeter_enabled = v;
-                                    st.greeter_enabled = v;
-                                }
-                                if let Some(v) = act.ducking_enabled {
-                                    s.ducking_enabled = v;
-                                    st.ducking_enabled = v;
-                                }
+                                let _ = act_ui.send(UiMsg::WebSettingsChanged);
                             }
                             "obs_save_replay" => {
                                 let _ = send_obs_request(4455, "", "SaveReplayBuffer").await;
