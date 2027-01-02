@@ -1094,11 +1094,6 @@ impl KickTtsApp {
             });
         }
         let _ = cmd_tx.send(BackendCmd::StartOverlay(saved.overlay_port));
-        let launch_port = saved.overlay_port;
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(350));
-            open_web_dashboard(launch_port);
-        });
 
         let clip_cfg = ClipRecorderConfig {
             buffer_seconds: saved.clip_buffer_seconds.clamp(5, 60),
