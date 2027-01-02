@@ -1476,6 +1476,7 @@ impl KickTtsApp {
         ex.insert("soundboard_volume".into(), serde_json::json!(self.soundboard_volume));
         ex.insert("chat_bot_broadcaster_id".into(), serde_json::json!(self.chat_bot_broadcaster_id));
         ex.insert("chat_bot_client_id".into(), serde_json::json!(self.chat_bot_client_id));
+        ex.insert("has_client_secret".into(), serde_json::json!(!self.chat_bot_client_secret.trim().is_empty()));
         ex.insert("chat_bot_enabled".into(), serde_json::json!(self.chat_bot_enabled));
         ex.insert("chat_bot_reply_clips".into(), serde_json::json!(self.chat_bot_reply_clips));
         ex.insert("chat_bot_reply_polls".into(), serde_json::json!(self.chat_bot_reply_polls));

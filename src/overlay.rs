@@ -773,7 +773,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
   button.btn { background: #1a1f24; color: #eef2f3; border: 1px solid #34404a; border-radius: 7px; padding: 7px 12px; cursor: pointer; font-weight: 600; font-size: 12px; }
   button.primary { background: #53fc18; color: #061102; border-color: #53fc18; }
   button.danger { background: #2e1418; color: #ff5662; border-color: #5c262d; }
-  .chk { display: flex; gap: 8px; align-items: center; font-size: 12.5px; margin: 6px 0; cursor: pointer; }
+  .chk { display: flex; justify-content: flex-start; gap: 8px; align-items: center; font-size: 12.5px; margin: 6px 0; cursor: pointer; }
   .chk input { accent-color: #53fc18; width: 15px; height: 15px; }
   .chks { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0; }
   .chks label { margin: 0; gap: 5px; align-items: center; font-size: 12px; cursor: pointer; }
@@ -1084,13 +1084,20 @@ const STUDIO_HTML: &str = r##"<!doctype html>
           <input id="sbVol" type="range" min="0" max="1" step="0.05" value="0.85" oninput="document.getElementById('sbVolVal').textContent=Math.round(this.value*100)+'%'" onchange="pushPatch({soundboard_volume:parseFloat(this.value)})" />
         </div>
         <div class="card">
-          <h2>Kick OAuth &amp; Bot Ayarlari</h2>
+          <div class="row" style="justify-content:space-between;margin-bottom:8px">
+            <h2 style="margin:0">Kick OAuth &amp; Bot Ayarlari</h2>
+            <span class="pill" id="oauthCardBadge">Yukleniyor...</span>
+          </div>
+          <div class="row" style="margin-bottom:10px">
+            <button class="btn primary" onclick="apiAction({action:'oauth_login'})">Kick ile Giris Yap</button>
+            <button class="btn" onclick="apiAction({action:'refresh_token'})">Token Yenile</button>
+          </div>
           <label>Broadcaster ID</label>
           <input id="botBid" type="text" placeholder="31973038" onchange="pushPatch({chat_bot_broadcaster_id:this.value})" />
           <label>Client ID</label>
-          <input id="botCid" type="text" onchange="pushPatch({chat_bot_client_id:this.value})" />
+          <input id="botCid" type="text" placeholder="Kick Developer Client ID" onchange="pushPatch({chat_bot_client_id:this.value})" />
           <label>Client Secret</label>
-          <input id="botCsec" type="password" onchange="pushPatch({chat_bot_client_secret:this.value})" />
+          <input id="botCsec" type="password" placeholder="Degistirmek icin yeni secret gir" onchange="pushPatch({chat_bot_client_secret:this.value})" />
           <label class="chk"><input id="chkBotEn" type="checkbox" onchange="pushPatch({chat_bot_enabled:this.checked})" /> Chat yanit botu aktif</label>
           <label class="chk"><input id="chkBotClip" type="checkbox" onchange="pushPatch({chat_bot_reply_clips:this.checked})" /> Klip alinca chate yaz</label>
           <label class="chk"><input id="chkBotPoll" type="checkbox" onchange="pushPatch({chat_bot_reply_polls:this.checked})" /> Anket acinca chate yaz</label>
@@ -1175,6 +1182,9 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       const ex = a.extra || {};
       // Always refresh live telemetry
       document.getElementById("navOauth").textContent = a.has_oauth ? "OAuth: Bagli" : "OAuth: Giris Yok";
+      const ob = document.getElementById("oauthCardBadge");
+      if (ob) ob.textContent = a.has_oauth ? "Bagli" : "Giris Yok";
+      if (ex.has_client_secret) document.getElementById("botCsec").placeholder = "Kayitli (gizli)";
       document.getElementById("navLive").textContent = ex.stream_is_live ? "Yayin: CANLI" : "Yayin: Kapali";
       document.getElementById("navBuf").textContent = ex.clip_buffering ? "Buffer: KAYITTA" : "Buffer: Kapali";
       document.getElementById("liveBadge").textContent = a.chatroom_id ? `#${a.chatroom_id}` : "Bekliyor";
@@ -1186,7 +1196,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       document.getElementById("clipPeakBar").style.width = pk + "%";
       if (ex.clip_status) document.getElementById("clipStatus").textContent = ex.clip_status;
 
-      if (hydrated) return;
+      if (hydrated || !a.extra || Object.keys(ex).length === 0) return;
       hydrated = true;
       if (a.channel) document.getElementById("chSlug").value = a.channel;
       if (a.chatroom_id) document.getElementById("chRoom").value = String(a.chatroom_id);
