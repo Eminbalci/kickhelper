@@ -55,13 +55,13 @@ impl Default for OverlayStyle {
     fn default() -> Self {
         Self {
             preset: "clean".to_string(),
-            accent: "#53fc18".to_string(),
-            text_color: "#ffffff".to_string(),
-            bg_color: "#0c1012".to_string(),
-            bg_opacity: 0.90,
-            font: "Inter".to_string(),
-            font_size: 19,
-            radius: 14,
+            accent: "#E07A4F".to_string(),
+            text_color: "#F2EFE9".to_string(),
+            bg_color: "#171715".to_string(),
+            bg_opacity: 0.92,
+            font: "Plus Jakarta Sans".to_string(),
+            font_size: 18,
+            radius: 18,
             size_pct: 100,
             position: "bottom-left".to_string(),
             animation: "on".to_string(),
@@ -321,16 +321,19 @@ const WIDGET_HTML: &str = r##"<!doctype html>
 <title>KickHelper Overlay</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@500;700;800&family=Montserrat:wght@600;800&family=Orbitron:wght@600;800&family=Poppins:wght@500;700&family=Press+Start+2P&family=Rubik:wght@500;700&display=swap" rel="stylesheet" />
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Montserrat:wght@500;700&family=Orbitron:wght@600;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Poppins:wght@500;700&family=Press+Start+2P&family=Rubik:wght@500;700&display=swap" rel="stylesheet" />
 <style>
   :root {
-    --accent: #53fc18;
-    --text: #f4f7f9;
-    --muted: rgba(226, 234, 240, 0.72);
-    --bg: #0b0e12;
-    --bg-alpha: 0.78;
-    --radius: 16px;
-    --font: "Inter", "Segoe UI", system-ui, sans-serif;
+    --accent: #E07A4F;
+    --text: #F2EFE9;
+    --muted: #8A847D;
+    --bg: #171715;
+    --bg-alpha: 0.92;
+    --radius: 18px;
+    --font: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --serif: "Instrument Serif", Georgia, "Times New Roman", serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --hairline: rgba(242, 239, 233, 0.12);
     --fs: 18px;
     --scale: 1;
   }
@@ -342,145 +345,141 @@ const WIDGET_HTML: &str = r##"<!doctype html>
   }
   .hud {
     position: fixed; left: 28px; bottom: 28px;
-    display: flex; flex-direction: column; gap: 12px;
-    width: 440px; max-width: calc(100vw - 56px);
+    display: flex; flex-direction: column; gap: 10px;
+    width: 430px; max-width: calc(100vw - 56px);
     transform: scale(var(--scale)); transform-origin: bottom left;
   }
   .card {
     position: relative; overflow: hidden;
-    background: rgba(11, 14, 18, var(--bg-alpha));
-    backdrop-filter: blur(18px) saturate(140%);
-    -webkit-backdrop-filter: blur(18px) saturate(140%);
-    border: 1px solid rgba(255, 255, 255, 0.11);
+    background: rgba(23, 23, 21, var(--bg-alpha));
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--hairline);
     border-radius: var(--radius);
-    padding: 14px 18px 14px 20px;
-    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    padding: 16px 20px;
+    box-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.55);
     display: none;
   }
-  .card::before {
-    content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 4px;
-    border-radius: 99px; background: var(--accent);
-    box-shadow: 0 0 14px var(--accent);
-  }
   .card.show { display: block; }
-  .card.alert::before { background: linear-gradient(180deg, #ffd166, #ff8c42); box-shadow: 0 0 16px rgba(255, 176, 66, 0.7); }
-  .card.preset-clean { backdrop-filter: blur(18px) saturate(140%); }
+  .card.alert { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+  .card.preset-clean { backdrop-filter: blur(14px); }
   .card.preset-glass {
-    background: rgba(255, 255, 255, 0.08) !important;
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    backdrop-filter: blur(22px) saturate(160%);
+    background: rgba(23, 23, 21, 0.55) !important;
+    border: 1px solid rgba(242, 239, 233, 0.18);
+    backdrop-filter: blur(22px) saturate(120%);
   }
   .card.preset-bare {
     background: transparent !important; border: none !important;
     box-shadow: none !important; backdrop-filter: none !important;
-    padding: 4px 8px;
-    text-shadow: 0 2px 14px rgba(0, 0, 0, 0.92), 0 0 4px rgba(0, 0, 0, 0.85);
+    padding: 4px 6px;
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.85);
   }
-  .card.preset-bare::before { display: none; }
   .card.preset-block {
-    border-radius: 6px; border: 0;
-    background: rgba(8, 10, 13, 0.92) !important;
+    border-radius: 6px;
+    border-left: 3px solid var(--accent);
+    background: rgba(14, 14, 13, 0.94) !important;
   }
-  .card.preset-block::before { top: 0; bottom: 0; width: 5px; border-radius: 0; }
-  .card.preset-pill { border-radius: 999px; padding: 11px 24px 11px 26px; }
-  .card.preset-pill::before { left: 10px; top: 28%; bottom: 28%; width: 3px; }
+  .card.preset-pill { border-radius: 999px; padding: 12px 24px; }
 
-  .anim-on.show { animation: springUp 0.36s cubic-bezier(0.22, 1, 0.36, 1) both; }
-  .anim-calm.show { animation: fadeOnly 0.45s ease both; }
-  .dir-left.anim-on.show { animation: springLeft 0.34s cubic-bezier(0.22, 1, 0.36, 1) both; }
-  .dir-right.anim-on.show { animation: springRight 0.34s cubic-bezier(0.22, 1, 0.36, 1) both; }
-  .dir-down.anim-on.show { animation: springDown 0.34s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .anim-on.show { animation: riseIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .anim-calm.show { animation: fadeOnly 0.42s ease both; }
+  .dir-left.anim-on.show { animation: slideLeft 0.34s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .dir-right.anim-on.show { animation: slideRight 0.34s cubic-bezier(0.22, 1, 0.36, 1) both; }
+  .dir-down.anim-on.show { animation: slideDown 0.34s cubic-bezier(0.22, 1, 0.36, 1) both; }
   @keyframes fadeOnly { from { opacity: 0; } to { opacity: 1; } }
-  @keyframes springUp { from { opacity: 0; transform: translateY(18px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
-  @keyframes springDown { from { opacity: 0; transform: translateY(-18px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
-  @keyframes springLeft { from { opacity: 0; transform: translateX(-24px) scale(0.98); } to { opacity: 1; transform: translateX(0) scale(1); } }
-  @keyframes springRight { from { opacity: 0; transform: translateX(24px) scale(0.98); } to { opacity: 1; transform: translateX(0) scale(1); } }
+  @keyframes riseIn { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes slideDown { from { opacity: 0; transform: translateY(-14px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes slideLeft { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: translateX(0); } }
+  @keyframes slideRight { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: translateX(0); } }
 
-  .hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; }
+  .hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 10px; }
   .label {
-    font-size: 10.5px; font-weight: 800; letter-spacing: 0.14em;
+    font-family: var(--mono);
+    font-size: 10px; font-weight: 600; letter-spacing: 0.12em;
     text-transform: uppercase; color: var(--accent);
-    display: inline-flex; align-items: center; gap: 7px;
   }
-  .card.alert .label { color: #ffc857; }
-  .label::after {
-    content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
-    background: currentColor; box-shadow: 0 0 8px currentColor;
-    animation: pulseDot 1.8s ease-in-out infinite;
-  }
-  @keyframes pulseDot { 0%, 100% { opacity: 0.45; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.15); } }
-
   .timer-pill {
-    font-size: 11px; font-weight: 800; letter-spacing: 0.04em;
-    color: #061102; background: var(--accent);
-    padding: 3px 9px; border-radius: 99px;
-    box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 55%, transparent);
+    font-family: var(--mono);
+    font-size: 10px; font-weight: 600; letter-spacing: 0.06em;
+    color: var(--text);
+    background: rgba(242, 239, 233, 0.08);
+    border: 1px solid var(--hairline);
+    padding: 3px 9px; border-radius: 999px;
     font-variant-numeric: tabular-nums;
   }
-  .text { font-size: var(--fs); font-weight: 600; line-height: 1.35; letter-spacing: -0.01em; word-break: break-word; }
-  .q { font-size: 16.5px; font-weight: 700; margin-bottom: 10px; line-height: 1.3; }
+  .text {
+    font-size: var(--fs); font-weight: 500; line-height: 1.4;
+    letter-spacing: -0.01em; word-break: break-word; color: var(--text);
+  }
+  #alertText { font-family: var(--serif); font-size: calc(var(--fs) * 1.42); font-weight: 400; line-height: 1.15; letter-spacing: -0.01em; }
+  #timerVal { font-family: var(--serif) !important; font-size: 44px !important; font-weight: 400 !important; line-height: 1.05; letter-spacing: 0.01em !important; font-variant-numeric: tabular-nums; }
+  .q {
+    font-family: var(--serif); font-size: 24px; font-weight: 400;
+    margin-bottom: 12px; line-height: 1.18; letter-spacing: -0.01em;
+  }
   .opt {
-    position: relative; background: rgba(255, 255, 255, 0.055);
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    position: relative;
+    background: rgba(242, 239, 233, 0.04);
+    border: 1px solid var(--hairline);
     border-radius: 10px; overflow: hidden; margin-bottom: 7px;
-    padding: 8px 12px; display: flex; justify-content: space-between;
-    font-size: 13.5px; font-weight: 600;
+    padding: 8px 12px; display: flex; justify-content: space-between; align-items: center;
+    font-size: 13px; font-weight: 500;
   }
   .opt:last-child { margin-bottom: 0; }
   .bar {
     position: absolute; left: 0; top: 0; bottom: 0;
-    background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 42%, transparent), color-mix(in srgb, var(--accent) 18%, transparent));
-    transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1); z-index: 0;
+    background: color-mix(in srgb, var(--accent) 26%, transparent);
+    transition: width 0.38s cubic-bezier(0.22, 1, 0.36, 1); z-index: 0;
   }
   .opt span { position: relative; z-index: 1; font-variant-numeric: tabular-nums; }
+  .opt span:last-child { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 
   .goal-track {
-    position: relative; height: 14px;
-    background: rgba(255, 255, 255, 0.09);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 99px; overflow: hidden; margin-top: 9px;
+    position: relative; height: 6px;
+    background: rgba(242, 239, 233, 0.10);
+    border-radius: 999px; overflow: hidden; margin-top: 10px;
   }
   .goal-fill {
-    position: relative; height: 100%;
-    background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 70%, #000), var(--accent));
-    border-radius: 99px;
-    box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 60%, transparent);
+    height: 100%; background: var(--accent); border-radius: 999px;
     transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .goal-fill::after {
-    content: ""; position: absolute; inset: 0;
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
-    animation: shimmer 2.4s infinite;
+  .goal-meta {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+    font-variant-numeric: tabular-nums;
   }
-  @keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
-  .goal-meta { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #goalTitle { font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 0.11em; text-transform: uppercase; color: var(--accent); }
+  #goalCounts { font-family: var(--mono); font-size: 11.5px; color: var(--text); }
 
   .popup {
     position: fixed; right: 28px; top: 28px;
-    background: var(--accent); color: #061102;
-    font-weight: 900; padding: 6px 14px; border-radius: 99px;
-    font-size: 12.5px; letter-spacing: 0.06em; text-transform: uppercase;
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45), 0 0 20px color-mix(in srgb, var(--accent) 55%, transparent);
-    display: none; animation: springUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+    background: var(--text); color: #0E0E0D;
+    font-family: var(--mono); font-weight: 600;
+    padding: 6px 14px; border-radius: 999px;
+    font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase;
+    box-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.5);
+    display: none; animation: riseIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
   .chat-list { display: flex; flex-direction: column; gap: 6px; max-height: 520px; overflow: hidden; }
   .chat-row {
-    font-size: calc(var(--fs) * 0.82); line-height: 1.32;
-    background: rgba(255, 255, 255, 0.045);
-    border: 1px solid rgba(255, 255, 255, 0.05);
-    padding: 7px 11px; border-radius: 10px;
-    animation: springUp 0.22s ease both;
+    font-size: calc(var(--fs) * 0.78); line-height: 1.42;
+    background: transparent;
+    border-left: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    padding: 3px 0 3px 10px;
+    animation: riseIn 0.22s ease both;
   }
-  .chat-user { color: var(--accent); font-weight: 800; margin-right: 7px; }
-  .counter-grid { display: flex; gap: 14px; flex-wrap: wrap; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .counter-grid span { background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.06); padding: 5px 10px; border-radius: 9px; }
-  .counter-grid b { color: var(--accent); font-size: 10.5px; letter-spacing: 0.1em; margin-right: 6px; }
+  .chat-user { color: var(--accent); font-weight: 600; margin-right: 7px; }
+  .counter-grid { display: flex; gap: 8px; flex-wrap: wrap; font-family: var(--mono); font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .counter-grid span {
+    background: rgba(242, 239, 233, 0.04);
+    border: 1px solid var(--hairline);
+    padding: 5px 10px; border-radius: 999px;
+  }
+  .counter-grid b { color: var(--accent); font-size: 9.5px; letter-spacing: 0.1em; margin-right: 6px; font-weight: 600; }
   .ticker-wrap {
     position: fixed; left: 0; right: 0; bottom: 0;
-    background: rgba(11, 14, 18, var(--bg-alpha));
-    backdrop-filter: blur(16px);
-    border-top: 1px solid rgba(255, 255, 255, 0.10);
-    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.45);
+    background: rgba(14, 14, 13, var(--bg-alpha));
+    backdrop-filter: blur(12px);
+    border-top: 1px solid var(--hairline);
     padding: 9px 0; overflow: hidden; white-space: nowrap; display: none;
   }
   .ticker-wrap.show { display: block; }
@@ -525,13 +524,18 @@ const WIDGET_HTML: &str = r##"<!doctype html>
       <div class="label" style="margin-bottom:6px">SOHBET</div>
       <div id="chatList" class="chat-list"></div>
     </div>
+    <div id="donationCard" class="card alert">
+      <div class="hdr"><div class="label" id="donLabel">BAGIS</div><div class="timer-pill" id="donAmount"></div></div>
+      <div class="text" id="donSender" style="font-family:var(--serif);font-size:calc(var(--fs) * 1.55);font-weight:400;line-height:1.12"></div>
+      <div class="text" id="donMsg" style="font-size:calc(var(--fs) * 0.92);color:var(--muted);margin-top:6px;display:none"></div>
+    </div>
     <div id="alertCard" class="card alert"><div class="label" id="alertLabel">BILDIRIM</div><div class="text" id="alertText"></div></div>
     <div id="ttsCard" class="card"><div class="label">CANLI TTS</div><div class="text" id="ttsText"></div></div>
   </div>
 <script>
   const ONLY = window.location.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
   const ALLOW = (name) => !ONLY || ONLY === name;
-  let STYLE = { preset: "clean", accent: "#53fc18", text_color: "#ffffff", bg_color: "#0c1012", bg_opacity: 0.90, font: "Inter", font_size: 19, radius: 14, size_pct: 100, position: "bottom-left", animation: "on", anim_dir: "up", alert_duration_secs: 5, goal_auto_raise: false, goal_show_percent: true, show_popup: true };
+  let STYLE = { preset: "clean", accent: "#E07A4F", text_color: "#F2EFE9", bg_color: "#171715", bg_opacity: 0.92, font: "Plus Jakarta Sans", font_size: 18, radius: 18, size_pct: 100, position: "bottom-left", animation: "on", anim_dir: "up", alert_duration_secs: 5, goal_auto_raise: false, goal_show_percent: true, show_popup: true };
   let alertTimer = null, pollHideTimer = null, pollTick = null, pollRemaining = null;
   let timerState = { label: "YAYIN SAYACI", remaining_secs: 3600, running: false };
   let recentEvents = [];
@@ -580,6 +584,21 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     p.style.display = "block";
     clearTimeout(p._t);
     p._t = setTimeout(() => { p.style.display = "none"; }, 2200);
+  }
+
+  function showDonation(sender, amount, message) {
+    if (!ALLOW("donation")) return;
+    document.getElementById("donSender").textContent = sender || "Bir izleyici";
+    const am = document.getElementById("donAmount");
+    if (amount) { am.textContent = amount; am.style.display = "inline-block"; } else { am.style.display = "none"; }
+    const dm = document.getElementById("donMsg");
+    if (message) { dm.textContent = message; dm.style.display = "block"; } else { dm.style.display = "none"; }
+    const c = document.getElementById("donationCard");
+    c.classList.add("show");
+    clearTimeout(c._t);
+    c._t = setTimeout(() => c.classList.remove("show"), (STYLE.alert_duration_secs || 5) * 1000);
+    if (STYLE.show_popup) showPopup(amount ? `BAGIS • ${amount}` : "BAGIS");
+    pushEventItem(`BAGIS: ${sender} ${amount || ""}${message ? " — " + message : ""}`);
   }
 
   function showAlert(label, text) {
@@ -717,6 +736,7 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     else if (e.kind === "poll_state") renderPoll(e.poll);
     else if (e.kind === "goal_state") renderGoal(e.goal);
     else if (e.kind === "poll") showAlert("ANKET", e.text);
+    else if (e.kind === "donation") showDonation(e.user || "Bir izleyici", e.tag || "", e.text || "");
     else if (e.kind === "alert") showAlert("BILDIRIM", e.text);
     else if (e.kind === "counters") renderCounters(e.counters);
     else if (e.kind === "latest") renderLatest(e.latest);
@@ -1227,15 +1247,15 @@ const STUDIO_HTML: &str = r##"<!doctype html>
           <select id="preset">
             <option value="clean">Clean</option><option value="glass">Glass</option><option value="bare">Bare</option><option value="block">Block</option><option value="pill">Pill</option>
           </select>
-          <label>Vurgu Rengi <span id="accentVal">#53fc18</span></label>
-          <input id="accent" type="color" value="#53fc18" />
+          <label>Vurgu Rengi <span id="accentVal">#E07A4F</span></label>
+          <input id="accent" type="color" value="#E07A4F" />
           <label>Yazi Rengi</label>
-          <input id="text_color" type="color" value="#ffffff" />
-          <label>Arka Plan Opaklik <span id="opVal">90%</span></label>
-          <input id="bg_opacity" type="range" min="0" max="1" step="0.05" value="0.9" />
+          <input id="text_color" type="color" value="#F2EFE9" />
+          <label>Arka Plan Opaklik <span id="opVal">92%</span></label>
+          <input id="bg_opacity" type="range" min="0" max="1" step="0.05" value="0.92" />
           <label>Yazi Tipi</label>
           <select id="font">
-            <option>Inter</option><option>Montserrat</option><option>Poppins</option><option>Rubik</option><option>Orbitron</option><option>Bebas Neue</option><option>Press Start 2P</option>
+            <option selected>Plus Jakarta Sans</option><option>Instrument Serif</option><option>JetBrains Mono</option><option>Inter</option><option>Montserrat</option><option>Poppins</option><option>Rubik</option><option>Orbitron</option><option>Bebas Neue</option><option>Press Start 2P</option>
           </select>
           <label>Yazi Boyutu <span id="fsVal">19px</span></label>
           <input id="font_size" type="range" min="12" max="34" value="19" />
@@ -1262,7 +1282,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
             <div class="row" style="justify-content:space-between;margin-bottom:8px">
               <h2 style="margin:0">Canli Onizleme (1920x1080)</h2>
               <select id="previewRoute" style="width:210px" onchange="document.getElementById('pv').src=this.value">
-                <option value="/">Tumu (Birlesik)</option><option value="/tts">TTS</option><option value="/alert">Alerts</option><option value="/poll">Anket</option>
+                <option value="/">Tumu (Birlesik)</option><option value="/tts">TTS</option><option value="/alert">Alerts</option><option value="/donation">Bagis Overlay</option><option value="/poll">Anket</option>
                 <option value="/goal">Hedef</option><option value="/chat">Chat Overlay</option><option value="/latest">Latest Follow/Sub</option>
                 <option value="/feed">Event List</option><option value="/ticker">Event Ticker</option><option value="/counter">Sayaclar (W/L & Olum)</option>
                 <option value="/timer">Subathon / Sayac</option><option value="/emote-wall">Emote Wall</option>
@@ -1274,6 +1294,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
               <button class="btn" onclick="fireTest('follow')">Test Follow</button>
               <button class="btn" onclick="fireTest('sub')">Test Sub</button>
               <button class="btn" onclick="fireTest('clip')">Test Klip</button>
+              <button class="btn" onclick="fireTest('donation')">Test Bagis</button>
               <button class="btn" onclick="fireTest('chat')">Test Chat</button>
               <button class="btn" onclick="fireTest('emote')">Test Emote</button>
               <button class="btn" onclick="fireTest('death')">+Olum</button>
@@ -1613,6 +1634,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     ["Tumu (Birlesik)", "/", "1920x1080"],
     ["Canli TTS", "/tts", "500x200"],
     ["Stream Alerts", "/alert", "800x400"],
+    ["Bagis Overlay", "/donation", "520x240"],
     ["Canli Anket", "/poll", "500x300"],
     ["Hedef Cubugu", "/goal", "600x140"],
     ["Chat Overlay", "/chat", "450x600"],
@@ -1837,10 +1859,21 @@ pub async fn run_overlay_server(
                         };
                         {
                             let mut s = snap.lock().unwrap();
-                            s.latest.gifter = format!("{sender} ({amount})");
+                            s.latest.gifter = if amount.is_empty() { sender.clone() } else { format!("{sender} ({amount})") };
                             let _ = tx.send(OverlayEvent::latest_state(s.latest.clone()));
                         }
-                        let _ = tx.send(OverlayEvent::new("alert", display.clone()));
+                        let _ = tx.send(OverlayEvent {
+                            kind: "donation",
+                            text: message.clone(),
+                            user: Some(sender.clone()),
+                            tag: Some(amount.clone()),
+                            poll: None,
+                            goal: None,
+                            style: None,
+                            counters: None,
+                            latest: None,
+                            timer: None,
+                        });
                         let _ = action_tx.send(WebAction {
                             action: "donation_tts".to_string(),
                             text: display,
@@ -1879,6 +1912,20 @@ pub async fn run_overlay_server(
                                 let _ = tx.send(OverlayEvent::new("alert", "TestAbone abone oldu!"));
                             }
                             "clip" => { let _ = tx.send(OverlayEvent::new("clip", "Minecraft (Test Klip)")); }
+                            "donation" => {
+                                let _ = tx.send(OverlayEvent {
+                                    kind: "donation",
+                                    text: "Yayin harika!".to_string(),
+                                    user: Some("Muhammet Emin B".to_string()),
+                                    tag: Some("1 PLN".to_string()),
+                                    poll: None,
+                                    goal: None,
+                                    style: None,
+                                    counters: None,
+                                    latest: None,
+                                    timer: None,
+                                });
+                            }
                             "chat" => { let _ = tx.send(OverlayEvent::chat_msg("TestIzleyici", "Selam yayin, overlay efsane!", "vip")); }
                             "emote" => { let _ = tx.send(OverlayEvent::emote("GG")); }
                             "death" => {
@@ -1941,7 +1988,7 @@ mod tests {
     fn overlay_style_defaults_are_valid() {
         let s = OverlayStyle::default();
         assert_eq!(s.preset, "clean");
-        assert_eq!(s.accent, "#53fc18");
+        assert_eq!(s.accent, "#E07A4F");
         assert_eq!(s.position, "bottom-left");
         assert!((0.0..=1.0).contains(&s.bg_opacity));
     }
