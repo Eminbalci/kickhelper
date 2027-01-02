@@ -34,7 +34,7 @@ use crate::kick_bot::{
 use crate::obs_ws::{send_obs_request, send_obs_request_with_data};
 use crate::overlay::{
     OverlayCounters, OverlayEvent, OverlayGoal, OverlayLatest, OverlayPoll, OverlayStyle,
-    run_overlay_server,
+    WebAction, WebAppState, run_overlay_server,
 };
 use crate::shorts_export::{
     ShortLayout, export_vertical_short, export_vertical_short_with_options, write_clip_sidecar,
@@ -6374,15 +6374,160 @@ async fn run_backend(
                 let o_tx = overlay_tx.clone();
                 let o_ui = ui_tx.clone();
                 let o_ctx = ctx.clone();
+
+                let (act_tx, mut act_rx) = mpsc::unbounded_channel::<WebAction>();
+                let app_state_arc = Arc::new(Mutex::new({
+                    let s = live_settings.lock().unwrap();
+                    WebAppState {
+                        channel: cfg.channel.clone(),
+                        chatroom_id: cfg.chatroom_id,
+                        speed: s.speed,
+                        tts_volume: s.tts_volume,
+                        delay_seconds: s.delay_seconds as f32,
+                        read_username: s.read_username,
+                        greeter_enabled: s.greeter_enabled,
+                        ducking_enabled: s.ducking_enabled,
+                        muted: s.muted,
+                        obs_ws_port: 4455,
+                        has_oauth: !s.chat_bot_token.trim().is_empty(),
+                    }
+                }));
+                let act_settings = Arc::clone(&live_settings);
+                let act_tts = tts_tx.clone();
+                let act_cancel = Arc::clone(&cancel_flag);
+                let act_overlay = overlay_tx.clone();
+                let act_ui = ui_tx.clone();
+                let act_ctx = ctx.clone();
+                let act_state = Arc::clone(&app_state_arc);
                 tokio::spawn(async move {
-                    if let Err(err) = run_overlay_server(port, o_tx, rx).await {
+                    while let Some(act) = act_rx.recv().await {
+                        match act.action.as_str() {
+                            "speak" => {
+                                if !act.text.trim().is_empty() {
+                                    let _ = act_tts.try_send(TtsJob {
+                                        text: act.text,
+                                        speed_mult: 1.0,
+                                    });
+                                }
+                            }
+                            "skip" => {
+                                act_cancel.store(true, Ordering::Relaxed);
+                                let _ = act_ui.send(UiMsg::Idle);
+                                let _ = act_overlay.send(OverlayEvent::new("idle", ""));
+                            }
+                            "mute" => {
+                                let m = act.muted.unwrap_or(false);
+                                act_settings.lock().unwrap().muted = m;
+                                act_state.lock().unwrap().muted = m;
+                                if m {
+                                    act_cancel.store(true, Ordering::Relaxed);
+                                }
+                            }
+                            "set_tts" => {
+                                let mut s = act_settings.lock().unwrap();
+                                let mut st = act_state.lock().unwrap();
+                                if let Some(v) = act.speed {
+                                    s.speed = v.clamp(0.25, 4.0);
+                                    st.speed = s.speed;
+                                }
+                                if let Some(v) = act.tts_volume {
+                                    s.tts_volume = v.clamp(0.0, 2.0);
+                                    st.tts_volume = s.tts_volume;
+                                }
+                                if let Some(v) = act.delay_seconds {
+                                    s.delay_seconds = (v.clamp(0.0, 30.0)) as f64;
+                                    st.delay_seconds = s.delay_seconds as f32;
+                                }
+                                if let Some(v) = act.read_username {
+                                    s.read_username = v;
+                                    st.read_username = v;
+                                }
+                                if let Some(v) = act.greeter_enabled {
+                                    s.greeter_enabled = v;
+                                    st.greeter_enabled = v;
+                                }
+                                if let Some(v) = act.ducking_enabled {
+                                    s.ducking_enabled = v;
+                                    st.ducking_enabled = v;
+                                }
+                            }
+                            "obs_save_replay" => {
+                                let _ = send_obs_request(4455, "", "SaveReplayBuffer").await;
+                            }
+                            "obs_start_replay" => {
+                                let _ = send_obs_request(4455, "", "StartReplayBuffer").await;
+                            }
+                            "obs_set_scene" => {
+                                if !act.scene.trim().is_empty() {
+                                    let data = serde_json::json!({ "sceneName": act.scene.trim() });
+                                    let _ = send_obs_request_with_data(
+                                        4455,
+                                        "",
+                                        "SetCurrentProgramScene",
+                                        Some(data),
+                                    )
+                                    .await;
+                                }
+                            }
+                            "bot_action" => {
+                                let (tok, bid_s) = {
+                                    let s = act_settings.lock().unwrap();
+                                    (s.chat_bot_token.clone(), s.chat_bot_broadcaster_id.clone())
+                                };
+                                if let Ok(bid) = parse_broadcaster_id(&bid_s) {
+                                    if !tok.trim().is_empty() {
+                                        let res = dispatch_command_action(&tok, bid, &act.text).await;
+                                        match res {
+                                            Ok(msg) => {
+                                                let _ = act_tts.try_send(TtsJob {
+                                                    text: msg.clone(),
+                                                    speed_mult: 1.0,
+                                                });
+                                                let _ = act_ui.send(UiMsg::ChatBotStatus(msg, false));
+                                            }
+                                            Err(err) => {
+                                                let _ = act_ui
+                                                    .send(UiMsg::ChatBotStatus(format!("{err}"), true));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            "oauth_login" => {
+                                let (cid, csec) = {
+                                    let s = act_settings.lock().unwrap();
+                                    (s.oauth_client_id.clone(), s.oauth_client_secret.clone())
+                                };
+                                if !cid.is_empty() && !csec.is_empty() {
+                                    let res = run_kick_oauth_login(&cid, &csec)
+                                        .await
+                                        .map_err(|e| format!("{e}"));
+                                    let _ = act_ui.send(UiMsg::KickOAuthDone(res));
+                                }
+                            }
+                            "fetch_followers" => {
+                                let ch = act_state.lock().unwrap().channel.clone();
+                                if let Ok(fc) = fetch_followers_count(&ch).await {
+                                    let _ = act_ui.send(UiMsg::FollowersFetched(fc as u32));
+                                }
+                            }
+                            _ => {}
+                        }
+                        act_ctx.request_repaint();
+                    }
+                });
+
+                tokio::spawn(async move {
+                    if let Err(err) =
+                        run_overlay_server(port, o_tx, act_tx, app_state_arc, rx).await
+                    {
                         let _ = o_ui.send(UiMsg::OverlayStatus(false, format!("Hata: {err}")));
                         o_ctx.request_repaint();
                     }
                 });
                 send_ui(UiMsg::OverlayStatus(
                     true,
-                    format!("Calisiyor: http://127.0.0.1:{port}"),
+                    format!("Calisiyor: http://127.0.0.1:{port}/dashboard"),
                 ));
             }
             BackendCmd::StopOverlay => {

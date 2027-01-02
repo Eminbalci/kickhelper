@@ -256,6 +256,50 @@ impl OverlayEvent {
     }
 }
 
+/// Action sent from the Web Dashboard (`POST /api/action`) to the Rust backend.
+#[derive(Debug, Clone, Deserialize)]
+pub struct WebAction {
+    pub action: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub chatroom_id: Option<u64>,
+    #[serde(default)]
+    pub scene: String,
+    #[serde(default)]
+    pub muted: Option<bool>,
+    #[serde(default)]
+    pub speed: Option<f32>,
+    #[serde(default)]
+    pub tts_volume: Option<f32>,
+    #[serde(default)]
+    pub delay_seconds: Option<f32>,
+    #[serde(default)]
+    pub read_username: Option<bool>,
+    #[serde(default)]
+    pub greeter_enabled: Option<bool>,
+    #[serde(default)]
+    pub ducking_enabled: Option<bool>,
+}
+
+/// Live application state snapshot exposed at `GET /api/app`.
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct WebAppState {
+    pub channel: String,
+    pub chatroom_id: Option<u64>,
+    pub speed: f32,
+    pub tts_volume: f32,
+    pub delay_seconds: f32,
+    pub read_username: bool,
+    pub greeter_enabled: bool,
+    pub ducking_enabled: bool,
+    pub muted: bool,
+    pub obs_ws_port: u16,
+    pub has_oauth: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 struct OverlaySnapshot {
     style: OverlayStyle,
@@ -583,111 +627,334 @@ const STUDIO_HTML: &str = r##"<!doctype html>
 <html lang="tr">
 <head>
 <meta charset="utf-8" />
-<title>KickHelper Overlay Studio</title>
+<title>KickHelper Web Dashboard</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: #0a0c0e; color: #eef2f3; display: grid; grid-template-columns: 360px 1fr; height: 100vh; }
-  aside { background: #101417; border-right: 1px solid #262e36; padding: 16px; overflow-y: auto; }
-  main { padding: 16px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
-  h1 { font-size: 18px; margin: 0 0 4px; color: #53fc18; }
-  h2 { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: #8e9ba6; margin: 14px 0 8px; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: #0a0c0e; color: #eef2f3; display: grid; grid-template-columns: 230px 1fr; height: 100vh; }
+  nav { background: #0f1215; border-right: 1px solid #232a31; padding: 16px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .brand { font-size: 18px; font-weight: 800; color: #53fc18; margin-bottom: 2px; padding: 0 8px; }
+  .sub { font-size: 11px; color: #8e9ba6; margin-bottom: 14px; padding: 0 8px; }
+  nav button { text-align: left; background: transparent; color: #b5c0c9; border: 1px solid transparent; padding: 9px 12px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; }
+  nav button.active, nav button:hover { background: #162c10; color: #53fc18; border-color: #29521f; }
+  main { padding: 18px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+  .page { display: none; flex-direction: column; gap: 14px; }
+  .page.active { display: flex; }
+  .grid2 { display: grid; grid-template-columns: 360px 1fr; gap: 14px; }
+  .card { background: #13171b; border: 1px solid #262e36; border-radius: 12px; padding: 14px 16px; }
+  h2 { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #8e9ba6; margin: 0 0 10px; }
   label { display: flex; justify-content: space-between; font-size: 12px; color: #b5c0c9; margin: 8px 0 4px; }
-  input[type=text], select, input[type=color] { width: 100%; background: #1a1f24; color: #eef2f3; border: 1px solid #303a44; border-radius: 7px; padding: 6px 8px; }
+  input[type=text], input[type=number], select, input[type=color], textarea { width: 100%; background: #1a1f24; color: #eef2f3; border: 1px solid #303a44; border-radius: 7px; padding: 7px 9px; font-family: inherit; }
   input[type=range] { width: 100%; accent-color: #53fc18; }
-  .row { display: flex; gap: 6px; flex-wrap: wrap; }
-  button { background: #1a1f24; color: #eef2f3; border: 1px solid #34404a; border-radius: 7px; padding: 6px 10px; cursor: pointer; font-weight: 600; font-size: 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button.btn { background: #1a1f24; color: #eef2f3; border: 1px solid #34404a; border-radius: 7px; padding: 7px 12px; cursor: pointer; font-weight: 600; font-size: 12px; }
   button.primary { background: #53fc18; color: #061102; border-color: #53fc18; }
-  .preview { position: relative; width: 100%; aspect-ratio: 16 / 9; background: radial-gradient(circle at 30% 20%, #1d2830, #0b0e11); border: 1px solid #2b353e; border-radius: 12px; overflow: hidden; }
+  button.danger { background: #2e1418; color: #ff5662; border-color: #5c262d; }
+  .chk { display: flex; gap: 8px; align-items: center; font-size: 12.5px; margin: 6px 0; cursor: pointer; }
+  .chk input { accent-color: #53fc18; width: 15px; height: 15px; }
+  .feed { display: flex; flex-direction: column; gap: 8px; max-height: 460px; overflow-y: auto; }
+  .fmsg { background: #191f24; border: 1px solid #28313a; border-radius: 9px; padding: 9px 12px; font-size: 13px; }
+  .fmsg b { color: #53fc18; margin-right: 6px; }
+  .preview { width: 100%; aspect-ratio: 16 / 9; background: radial-gradient(circle at 30% 20%, #1d2830, #0b0e11); border: 1px solid #2b353e; border-radius: 12px; overflow: hidden; }
   .preview iframe { width: 100%; height: 100%; border: 0; background: transparent; }
-  .widgets { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .widgets { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 10px; }
   .wcard { background: #13171b; border: 1px solid #262e36; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
   .wcard b { font-size: 13px; color: #53fc18; }
-  .wcard small { color: #8e9ba6; font-size: 11px; }
+  .wcard small { color: #8e9ba6; font-size: 11px; word-break: break-all; }
+  .pill { font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 99px; background: #162c10; color: #53fc18; }
+  .status { font-size: 12px; color: #53fc18; min-height: 16px; }
 </style>
 </head>
 <body>
-  <aside>
-    <h1>KickHelper Overlay Studio</h1>
-    <small style="color:#8e9ba6">Canli stil ve widget kontrol paneli</small>
-    <h2>Look (Ortak Gorunum)</h2>
-    <label>Stil Sablonu</label>
-    <select id="preset">
-      <option value="clean">Clean</option><option value="glass">Glass</option><option value="bare">Bare</option><option value="block">Block</option><option value="pill">Pill</option>
-    </select>
-    <label>Vurgu Rengi <span id="accentVal">#53fc18</span></label>
-    <input id="accent" type="color" value="#53fc18" />
-    <label>Yazi Rengi</label>
-    <input id="text_color" type="color" value="#ffffff" />
-    <label>Arka Plan Opaklik <span id="opVal">90%</span></label>
-    <input id="bg_opacity" type="range" min="0" max="1" step="0.05" value="0.9" />
-    <label>Yazi Tipi</label>
-    <select id="font">
-      <option>Inter</option><option>Montserrat</option><option>Poppins</option><option>Rubik</option><option>Orbitron</option><option>Bebas Neue</option><option>Press Start 2P</option>
-    </select>
-    <label>Yazi Boyutu <span id="fsVal">19px</span></label>
-    <input id="font_size" type="range" min="12" max="34" value="19" />
-    <label>Olcek (%) <span id="szVal">100%</span></label>
-    <input id="size_pct" type="range" min="60" max="160" value="100" />
-    <label>Kose Yuvarlaklik <span id="radVal">14px</span></label>
-    <input id="radius" type="range" min="0" max="28" value="14" />
-    <label>Konum (9'lu Izgara)</label>
-    <select id="position">
-      <option value="top-left">Sol Ust</option><option value="top-center">Orta Ust</option><option value="top-right">Sag Ust</option>
-      <option value="center-left">Sol Orta</option><option value="center">Tam Orta</option><option value="center-right">Sag Orta</option>
-      <option value="bottom-left" selected>Sol Alt</option><option value="bottom-center">Orta Alt</option><option value="bottom-right">Sag Alt</option>
-    </select>
-    <label>Animasyon</label>
-    <select id="animation"><option value="on">Acik (On)</option><option value="calm">Sakin (Calm)</option><option value="off">Kapali (Off)</option></select>
-    <label>Animasyon Yonu</label>
-    <select id="anim_dir"><option value="up">Yukari</option><option value="down">Asagi</option><option value="left">Soldan</option><option value="right">Sagdan</option><option value="fade">Soluklasma</option></select>
-    <label>Bildirim Suresi (sn) <span id="durVal">5s</span></label>
-    <input id="alert_duration_secs" type="range" min="2" max="15" value="5" />
-    <div style="margin-top:12px"><button class="primary" style="width:100%" onclick="saveStyle()">OBS'e Canli Uygula</button></div>
-    <h2>Hedef & Sayac Kontrol</h2>
-    <label>Hedef Basligi</label>
-    <input id="goalTitle" type="text" value="TAKIPCI HEDEFI" />
-    <div class="row" style="margin-top:6px">
-      <input id="goalCur" type="text" value="0" style="width:76px" />
-      <input id="goalTgt" type="text" value="100" style="width:76px" />
-      <button class="primary" onclick="pushGoal(true)">Guncelle</button>
-      <button onclick="pushGoal(false)">Gizle</button>
+  <nav>
+    <div class="brand">KickHelper</div>
+    <div class="sub">Web Dashboard &amp; Overlay Studio</div>
+    <button class="active" onclick="showTab('tts', this)">TTS &amp; Canli Chat</button>
+    <button onclick="showTab('studio', this)">Overlay Studio</button>
+    <button onclick="showTab('obs', this)">Klip, OBS &amp; Sayaclar</button>
+    <button onclick="showTab('mod', this)">Yayin &amp; Moderasyon</button>
+    <div style="margin-top:auto;padding:8px;font-size:11px;color:#8e9ba6">
+      <div id="navOauth">Durum: yukleniyor...</div>
     </div>
-    <div class="row" style="margin-top:8px">
-      <button onclick="timerCmd({running:true})">Sayac Baslat</button>
-      <button onclick="timerCmd({running:false})">Duraklat</button>
-      <button onclick="timerCmd({add_secs:300})">+5 dk</button>
-      <button onclick="timerCmd({remaining_secs:3600,running:false})">Sifirla</button>
-    </div>
-    <h2>Hizli Test Olaylari</h2>
-    <div class="row">
-      <button onclick="fireTest('tts')">TTS</button>
-      <button onclick="fireTest('follow')">Follow</button>
-      <button onclick="fireTest('sub')">Sub</button>
-      <button onclick="fireTest('clip')">Klip</button>
-      <button onclick="fireTest('chat')">Chat</button>
-      <button onclick="fireTest('emote')">Emote</button>
-      <button onclick="fireTest('death')">+Olum</button>
-      <button onclick="fireTest('win')">+Win</button>
-      <button onclick="fireTest('loss')">+Loss</button>
-      <button onclick="fireTest('timer_start')">Sayac Baslat</button>
-      <button onclick="fireTest('timer_pause')">Duraklat</button>
-    </div>
-  </aside>
+  </nav>
   <main>
-    <div class="row" style="justify-content:space-between;align-items:center">
-      <strong style="font-size:14px">Canli Onizleme (1920x1080)</strong>
-      <select id="previewRoute" style="width:220px" onchange="document.getElementById('pv').src=this.value">
-        <option value="/">Tumu (Birlesik)</option><option value="/tts">TTS</option><option value="/alert">Alerts</option><option value="/poll">Anket</option>
-        <option value="/goal">Hedef</option><option value="/chat">Chat Overlay</option><option value="/latest">Latest Follow/Sub</option>
-        <option value="/feed">Event List</option><option value="/ticker">Event Ticker</option><option value="/counter">Sayaclar (W/L & Olum)</option>
-        <option value="/timer">Subathon / Sayac</option><option value="/emote-wall">Emote Wall</option>
-      </select>
-    </div>
-    <div class="preview"><iframe id="pv" src="/"></iframe></div>
-    <h2>Ayri OBS Tarayici Kaynaklari (Copy URL)</h2>
-    <div class="widgets" id="widgetGrid"></div>
+    <!-- PAGE 1: TTS & CHAT -->
+    <section id="tab-tts" class="page active">
+      <div class="grid2">
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="card">
+            <h2>Kick Baglantisi</h2>
+            <label>Kanal Adi (slug)</label>
+            <input id="chSlug" type="text" placeholder="baygorunmez" />
+            <label>Chatroom ID</label>
+            <input id="chRoom" type="text" placeholder="30633950" />
+            <div class="row" style="margin-top:10px">
+              <button class="btn primary" onclick="doConnect()">Baglan</button>
+              <button class="btn danger" onclick="apiAction({action:'disconnect'})">Kes</button>
+              <button class="btn" onclick="apiAction({action:'oauth_login'})">Kick Giris</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>TTS Ayarlari</h2>
+            <label>Ses Seviyesi <span id="volVal">100%</span></label>
+            <input id="ttsVol" type="range" min="0" max="2" step="0.05" value="1" oninput="syncTts()" />
+            <label>Konusma Hizi <span id="spdVal">1.00x</span></label>
+            <input id="ttsSpd" type="range" min="0.5" max="2.0" step="0.05" value="1" oninput="syncTts()" />
+            <label>Silinme Kontrol Gecikmesi <span id="dlyVal">3.0s</span></label>
+            <input id="ttsDly" type="range" min="0" max="15" step="0.5" value="3" oninput="syncTts()" />
+            <label class="chk"><input id="chkUser" type="checkbox" checked onchange="syncTts()" /> Gonderen kullanici adini oku</label>
+            <label class="chk"><input id="chkGreet" type="checkbox" checked onchange="syncTts()" /> Yeni izleyiciye 'Hos geldin!' de</label>
+            <label class="chk"><input id="chkDuck" type="checkbox" onchange="syncTts()" /> Auto-Ducking</label>
+            <div class="row" style="margin-top:8px">
+              <button class="btn danger" onclick="apiAction({action:'skip'})">Atla (!skip)</button>
+              <button class="btn" id="muteBtn" onclick="toggleMute()">TTS Sustur</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>Hizli Ses Testi</h2>
+            <textarea id="speakBox" rows="2" placeholder="Merhaba yayin!"></textarea>
+            <button class="btn primary" style="width:100%;margin-top:8px" onclick="doSpeak()">Simdi Oku</button>
+          </div>
+        </div>
+        <div class="card" style="display:flex;flex-direction:column">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px">
+            <h2 style="margin:0">Canli Chat &amp; TTS Akisi</h2>
+            <span class="pill" id="liveBadge">Bagli</span>
+          </div>
+          <div id="nowSpeaking" class="fmsg" style="border-color:#53fc18;margin-bottom:10px">Sessiz — mesaj bekleniyor</div>
+          <div id="chatFeed" class="feed"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 2: OVERLAY STUDIO -->
+    <section id="tab-studio" class="page">
+      <div class="grid2">
+        <div class="card">
+          <h2>Look (Ortak Gorunum)</h2>
+          <label>Stil Sablonu</label>
+          <select id="preset">
+            <option value="clean">Clean</option><option value="glass">Glass</option><option value="bare">Bare</option><option value="block">Block</option><option value="pill">Pill</option>
+          </select>
+          <label>Vurgu Rengi <span id="accentVal">#53fc18</span></label>
+          <input id="accent" type="color" value="#53fc18" />
+          <label>Yazi Rengi</label>
+          <input id="text_color" type="color" value="#ffffff" />
+          <label>Arka Plan Opaklik <span id="opVal">90%</span></label>
+          <input id="bg_opacity" type="range" min="0" max="1" step="0.05" value="0.9" />
+          <label>Yazi Tipi</label>
+          <select id="font">
+            <option>Inter</option><option>Montserrat</option><option>Poppins</option><option>Rubik</option><option>Orbitron</option><option>Bebas Neue</option><option>Press Start 2P</option>
+          </select>
+          <label>Yazi Boyutu <span id="fsVal">19px</span></label>
+          <input id="font_size" type="range" min="12" max="34" value="19" />
+          <label>Olcek (%) <span id="szVal">100%</span></label>
+          <input id="size_pct" type="range" min="60" max="160" value="100" />
+          <label>Kose Yuvarlaklik <span id="radVal">14px</span></label>
+          <input id="radius" type="range" min="0" max="28" value="14" />
+          <label>Konum (9'lu Izgara)</label>
+          <select id="position">
+            <option value="top-left">Sol Ust</option><option value="top-center">Orta Ust</option><option value="top-right">Sag Ust</option>
+            <option value="center-left">Sol Orta</option><option value="center">Tam Orta</option><option value="center-right">Sag Orta</option>
+            <option value="bottom-left" selected>Sol Alt</option><option value="bottom-center">Orta Alt</option><option value="bottom-right">Sag Alt</option>
+          </select>
+          <label>Animasyon</label>
+          <select id="animation"><option value="on">Acik (On)</option><option value="calm">Sakin (Calm)</option><option value="off">Kapali (Off)</option></select>
+          <label>Animasyon Yonu</label>
+          <select id="anim_dir"><option value="up">Yukari</option><option value="down">Asagi</option><option value="left">Soldan</option><option value="right">Sagdan</option><option value="fade">Soluklasma</option></select>
+          <label>Bildirim Suresi (sn) <span id="durVal">5s</span></label>
+          <input id="alert_duration_secs" type="range" min="2" max="15" value="5" />
+          <div style="margin-top:10px"><button class="btn primary" style="width:100%" onclick="saveStyle()">OBS'e Canli Uygula</button></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:8px">
+              <h2 style="margin:0">Canli Onizleme (1920x1080)</h2>
+              <select id="previewRoute" style="width:210px" onchange="document.getElementById('pv').src=this.value">
+                <option value="/">Tumu (Birlesik)</option><option value="/tts">TTS</option><option value="/alert">Alerts</option><option value="/poll">Anket</option>
+                <option value="/goal">Hedef</option><option value="/chat">Chat Overlay</option><option value="/latest">Latest Follow/Sub</option>
+                <option value="/feed">Event List</option><option value="/ticker">Event Ticker</option><option value="/counter">Sayaclar (W/L & Olum)</option>
+                <option value="/timer">Subathon / Sayac</option><option value="/emote-wall">Emote Wall</option>
+              </select>
+            </div>
+            <div class="preview"><iframe id="pv" src="/"></iframe></div>
+            <div class="row" style="margin-top:10px">
+              <button class="btn" onclick="fireTest('tts')">Test TTS</button>
+              <button class="btn" onclick="fireTest('follow')">Test Follow</button>
+              <button class="btn" onclick="fireTest('sub')">Test Sub</button>
+              <button class="btn" onclick="fireTest('clip')">Test Klip</button>
+              <button class="btn" onclick="fireTest('chat')">Test Chat</button>
+              <button class="btn" onclick="fireTest('emote')">Test Emote</button>
+              <button class="btn" onclick="fireTest('death')">+Olum</button>
+              <button class="btn" onclick="fireTest('win')">+Win</button>
+              <button class="btn" onclick="fireTest('loss')">+Loss</button>
+            </div>
+          </div>
+          <div class="widgets" id="widgetGrid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 3: KLIP, OBS & SAYACLAR -->
+    <section id="tab-obs" class="page">
+      <div class="grid2">
+        <div class="card">
+          <h2>OBS WebSocket Kontrol</h2>
+          <div class="row">
+            <button class="btn primary" onclick="apiAction({action:'obs_save_replay'})">Replay Kaydet</button>
+            <button class="btn" onclick="apiAction({action:'obs_start_replay'})">Replay Baslat</button>
+          </div>
+          <label>Sahne Adi</label>
+          <div class="row">
+            <input id="obsScene" type="text" placeholder="Oyun / Sohbet" style="flex:1" />
+            <button class="btn primary" onclick="apiAction({action:'obs_set_scene',scene:document.getElementById('obsScene').value})">Gecis Yap</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Hedef Cubugu &amp; Subathon Sayaci</h2>
+          <label>Hedef Basligi</label>
+          <input id="goalTitle" type="text" value="TAKIPCI HEDEFI" />
+          <div class="row" style="margin-top:8px">
+            <input id="goalCur" type="number" value="0" style="width:90px" />
+            <input id="goalTgt" type="number" value="100" style="width:90px" />
+            <button class="btn primary" onclick="pushGoal(true)">Guncelle</button>
+            <button class="btn" onclick="pushGoal(false)">Gizle</button>
+            <button class="btn" onclick="apiAction({action:'fetch_followers'})">Kanaldan Cek</button>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <button class="btn primary" onclick="timerCmd({running:true})">Sayac Baslat</button>
+            <button class="btn" onclick="timerCmd({running:false})">Duraklat</button>
+            <button class="btn" onclick="timerCmd({add_secs:300})">+5 dk</button>
+            <button class="btn danger" onclick="timerCmd({remaining_secs:3600,running:false})">Sifirla</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 4: YAYIN & MODERASYON -->
+    <section id="tab-mod" class="page">
+      <div class="grid2">
+        <div class="card">
+          <h2>Hizli Yayin Yonetimi (Kick API)</h2>
+          <label>Oyun / Kategori Degistir</label>
+          <div class="row">
+            <input id="modGame" type="text" placeholder="Minecraft" style="flex:1" />
+            <button class="btn primary" onclick="botCmd('/oyun ' + document.getElementById('modGame').value)">Degistir</button>
+          </div>
+          <label>Yayin Basligi Degistir</label>
+          <div class="row">
+            <input id="modTitle" type="text" placeholder="Minecraft oynuyoruz!" style="flex:1" />
+            <button class="btn primary" onclick="botCmd('/baslik ' + document.getElementById('modTitle').value)">Guncelle</button>
+          </div>
+          <div id="modStatus" class="status" style="margin-top:8px"></div>
+        </div>
+        <div class="card">
+          <h2>Moderasyon &amp; Chat Mesaji</h2>
+          <label>Kullanici Adi</label>
+          <input id="modUser" type="text" placeholder="kullaniciadi" />
+          <div class="row" style="margin-top:8px">
+            <button class="btn danger" onclick="botCmd('/ban ' + document.getElementById('modUser').value)">Kalici Ban</button>
+            <button class="btn" onclick="botCmd('/timeout ' + document.getElementById('modUser').value + ' 5')">TO 5dk</button>
+            <button class="btn" onclick="botCmd('/unban ' + document.getElementById('modUser').value)">Ban Kaldir</button>
+          </div>
+          <label style="margin-top:12px">Kick Chat'e Mesaj Gonder</label>
+          <div class="row">
+            <input id="modChat" type="text" placeholder="Selam chat!" style="flex:1" />
+            <button class="btn primary" onclick="botCmd(document.getElementById('modChat').value);document.getElementById('modChat').value=''">Gonder</button>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 <script>
+  function showTab(name, btn) {
+    document.querySelectorAll(".page").forEach((p) => p.classList.remove("active"));
+    document.querySelectorAll("nav button").forEach((b) => b.classList.remove("active"));
+    document.getElementById("tab-" + name).classList.add("active");
+    if (btn) btn.classList.add("active");
+  }
+
+  let muted = false;
+  function apiAction(payload) {
+    return fetch("/api/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  }
+  function doConnect() {
+    const ch = document.getElementById("chSlug").value.trim();
+    const rm = parseInt(document.getElementById("chRoom").value.trim(), 10);
+    apiAction({ action: "connect", channel: ch, chatroom_id: isNaN(rm) ? null : rm });
+  }
+  function doSpeak() {
+    const t = document.getElementById("speakBox").value.trim();
+    if (t) { apiAction({ action: "speak", text: t }); document.getElementById("speakBox").value = ""; }
+  }
+  function toggleMute() {
+    muted = !muted;
+    document.getElementById("muteBtn").textContent = muted ? "TTS Ac" : "TTS Sustur";
+    apiAction({ action: "mute", muted });
+  }
+  function syncTts() {
+    const vol = parseFloat(document.getElementById("ttsVol").value);
+    const spd = parseFloat(document.getElementById("ttsSpd").value);
+    const dly = parseFloat(document.getElementById("ttsDly").value);
+    document.getElementById("volVal").textContent = Math.round(vol * 100) + "%";
+    document.getElementById("spdVal").textContent = spd.toFixed(2) + "x";
+    document.getElementById("dlyVal").textContent = dly.toFixed(1) + "s";
+    apiAction({
+      action: "set_tts",
+      tts_volume: vol,
+      speed: spd,
+      delay_seconds: dly,
+      read_username: document.getElementById("chkUser").checked,
+      greeter_enabled: document.getElementById("chkGreet").checked,
+      ducking_enabled: document.getElementById("chkDuck").checked,
+    });
+  }
+  function botCmd(cmd) {
+    if (!cmd.trim()) return;
+    apiAction({ action: "bot_action", text: cmd.trim() });
+    document.getElementById("modStatus").textContent = "Gonderildi: " + cmd.trim();
+  }
+
+  // Hydrate initial state
+  fetch("/api/app").then((r) => r.json()).then((a) => {
+    if (a.channel) document.getElementById("chSlug").value = a.channel;
+    if (a.chatroom_id) document.getElementById("chRoom").value = String(a.chatroom_id);
+    if (typeof a.tts_volume === "number") { document.getElementById("ttsVol").value = a.tts_volume; document.getElementById("volVal").textContent = Math.round(a.tts_volume * 100) + "%"; }
+    if (typeof a.speed === "number") { document.getElementById("ttsSpd").value = a.speed; document.getElementById("spdVal").textContent = a.speed.toFixed(2) + "x"; }
+    if (typeof a.delay_seconds === "number") { document.getElementById("ttsDly").value = a.delay_seconds; document.getElementById("dlyVal").textContent = a.delay_seconds.toFixed(1) + "s"; }
+    document.getElementById("chkUser").checked = !!a.read_username;
+    document.getElementById("chkGreet").checked = !!a.greeter_enabled;
+    document.getElementById("chkDuck").checked = !!a.ducking_enabled;
+    muted = !!a.muted;
+    document.getElementById("muteBtn").textContent = muted ? "TTS Ac" : "TTS Sustur";
+    document.getElementById("navOauth").textContent = a.has_oauth ? "Kick OAuth: Bagli" : "Kick OAuth: Giris Yok";
+  }).catch(() => {});
+
+  // Live SSE feed for Dashboard
+  function connectDash() {
+    const es = new EventSource("/events");
+    es.onmessage = (ev) => {
+      try {
+        const e = JSON.parse(ev.data);
+        if (e.kind === "tts") document.getElementById("nowSpeaking").textContent = e.text;
+        else if (e.kind === "idle") document.getElementById("nowSpeaking").textContent = "Sessiz — mesaj bekleniyor";
+        else if (e.kind === "chat") {
+          const feed = document.getElementById("chatFeed");
+          const row = document.createElement("div");
+          row.className = "fmsg";
+          row.innerHTML = `<b>${e.user || "Izleyici"}</b>${e.text}`;
+          feed.prepend(row);
+          while (feed.children.length > 80) feed.lastChild.remove();
+        }
+      } catch {}
+    };
+    es.onerror = () => { es.close(); setTimeout(connectDash, 2000); };
+  }
+  connectDash();
+
   const WIDGETS = [
     ["Tumu (Birlesik)", "/", "1920x1080"],
     ["Canli TTS", "/tts", "500x200"],
@@ -705,8 +972,8 @@ const STUDIO_HTML: &str = r##"<!doctype html>
   const base = location.origin;
   document.getElementById("widgetGrid").innerHTML = WIDGETS.map(([name, path, dim]) =>
     `<div class="wcard"><b>${name}</b><small>Onerilen: ${dim}</small><small>${base}${path}</small>
-     <div class="row"><button class="primary" onclick="navigator.clipboard.writeText('${base}${path}')">Copy URL</button>
-     <button onclick="document.getElementById('pv').src='${path}';document.getElementById('previewRoute').value='${path}'">Onizle</button></div></div>`
+     <div class="row"><button class="btn primary" onclick="navigator.clipboard.writeText('${base}${path}')">Copy URL</button>
+     <button class="btn" onclick="document.getElementById('pv').src='${path}';document.getElementById('previewRoute').value='${path}'">Onizle</button></div></div>`
   ).join("");
 
   function readStyle() {
@@ -772,6 +1039,8 @@ const STUDIO_HTML: &str = r##"<!doctype html>
 pub async fn run_overlay_server(
     port: u16,
     tx: broadcast::Sender<OverlayEvent>,
+    action_tx: tokio::sync::mpsc::UnboundedSender<WebAction>,
+    app_state: Arc<Mutex<WebAppState>>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let addr = format!("127.0.0.1:{port}");
@@ -818,6 +1087,8 @@ pub async fn run_overlay_server(
                     }
                 };
                 let tx = tx.clone();
+                let action_tx = action_tx.clone();
+                let app_state = Arc::clone(&app_state);
                 let mut rx = tx.subscribe();
                 let mut shut = shutdown.clone();
                 let snap = Arc::clone(&snapshot);
@@ -856,6 +1127,16 @@ pub async fn run_overlay_server(
                                 }
                             }
                         }
+                    } else if path == "/api/app" {
+                        let json = serde_json::to_string(&*app_state.lock().unwrap()).unwrap_or_else(|_| "{}".to_string());
+                        let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", json.len());
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(json.as_bytes()).await;
+                    } else if method == "POST" && path == "/api/action" {
+                        if let Ok(act) = serde_json::from_str::<WebAction>(body_str) {
+                            let _ = action_tx.send(act);
+                        }
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
                     } else if path == "/api/state" {
                         let json = serde_json::to_string(&*snap.lock().unwrap()).unwrap_or_else(|_| "{}".to_string());
                         let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", json.len());
