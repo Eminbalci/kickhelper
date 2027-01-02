@@ -1,7 +1,7 @@
-# KickHelper Per-Overlay Settings Todo
+# KickHelper Documentation Update Todo
 
-- [x] Expand `OverlayStyle` struct in `src/overlay.rs` with universal visual controls (`bg_color`, `border_width`, `blur_px`, `shadow`, `font_weight`, `uppercase`, `padding_px`, `max_width_px`, `offset_x`, `offset_y`) and widget-specific controls for every overlay route
-- [x] Update `WIDGET_HTML` `applyStyle` and every widget renderer (`/tts`, `/chat`, `/donation`, `/alert`, `/alert-banner`, `/chat-highlight`, `/poll`, `/goal`, `/latest`, `/feed`, `/ticker`, `/counter`, `/timer`, `/emote-wall`) to honor all per-overlay fields
-- [x] Rebuild Overlay Studio Look panel with categorized controls + dynamic per-overlay section + override status pill
-- [x] Verify `/api/style` merging & persistence in `src/overlay.rs` and `src/gui.rs` (fixed `snap_rx` bug where per-widget updates overwrote global `st.style`)
-- [x] Run `cargo test`, `cargo build --release`, deploy to Desktop, smoke test, commit & push
+- [x] Read all existing `docs/*.md` files and verify current module structure
+- [x] Update root `readme.md` with complete current architecture, headless Web UI, overlays, API, CLI, and doc links
+- [x] Update `docs/architecture.md`, `docs/configuration.md`, `docs/ema_onnx_pipeline.md`, and `docs/kick_websocket.md`
+- [x] Create `docs/web_dashboard.md`, `docs/overlays.md`, and `docs/api_reference.md`
+- [x] Commit and push documentation updates to `origin/main`
