@@ -1229,12 +1229,19 @@ impl KickTtsApp {
             windows_autostart: is_windows_autostart_enabled(),
             short_layout: saved.short_layout,
             short_title_text: saved.short_title_text,
-            health_ffmpeg_ok: std::process::Command::new("ffmpeg")
-                .arg("-version")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success()),
+            health_ffmpeg_ok: {
+                let mut cmd = std::process::Command::new("ffmpeg");
+                cmd.arg("-version")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000);
+                }
+                cmd.status().is_ok_and(|s| s.success())
+            },
             health_obs_ok: None,
             custom_commands: saved.custom_commands,
             new_cmd_trigger: String::new(),
