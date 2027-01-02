@@ -210,7 +210,7 @@ pub fn normalize_turkish(normalizer: &Normalizer, text: &str) -> String {
             Err(_) => out.push(b),
         }
     }
-    out.join(" ")
+    expand_numbers_and_currencies(&out.join(" "))
 }
 
 pub fn alphabet(text: &str, vocab: &HashSet<char>) -> String {
@@ -356,6 +356,10 @@ mod tests {
         assert_eq!(expand_numbers_and_currencies("100,25 TL"), "yüz virgül yirmi beş türk lirası");
         assert_eq!(expand_numbers_and_currencies("2027"), "iki bin yirmi yedi");
         assert_eq!(expand_numbers_and_currencies("PLN geldi"), "polonya zlotisi geldi");
+        assert_eq!(
+            expand_numbers_and_currencies("Muhammet Emin B (1 PLN): Yayin harika!"),
+            "Muhammet Emin B (bir polonya zlotisi): Yayin harika!"
+        );
     }
 
     #[test]
