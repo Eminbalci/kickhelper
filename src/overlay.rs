@@ -97,6 +97,8 @@ pub struct OverlayStyle {
     pub goal_auto_raise: bool,
     pub goal_show_percent: bool,
     pub show_popup: bool,
+    pub chat_hide_secs: u32,
+    pub chat_max_msgs: u32,
 }
 
 impl Default for OverlayStyle {
@@ -118,6 +120,8 @@ impl Default for OverlayStyle {
             goal_auto_raise: false,
             goal_show_percent: true,
             show_popup: true,
+            chat_hide_secs: 25,
+            chat_max_msgs: 12,
         }
     }
 }
@@ -354,6 +358,7 @@ pub struct WebAppState {
 #[derive(Debug, Clone, Serialize, Default)]
 struct OverlaySnapshot {
     style: OverlayStyle,
+    per_widget: std::collections::HashMap<String, OverlayStyle>,
     goal: Option<OverlayGoal>,
     poll: Option<OverlayPoll>,
     counters: OverlayCounters,
@@ -837,17 +842,41 @@ const WIDGET_HTML: &str = r##"<!doctype html>
     setTimeout(() => el.remove(), 3800);
   }
 
-  function pushChat(user, text) {
-    if (!ALLOW("chat")) return;
-    chatMsgs.push({ user, text });
-    if (chatMsgs.length > 14) chatMsgs.shift();
-    document.getElementById("chatCard").classList.add("show");
+  function renderChatList() {
+    const card = document.getElementById("chatCard");
     const list = document.getElementById("chatList");
+    if (chatMsgs.length === 0) {
+      card.classList.remove("show");
+      list.innerHTML = "";
+      return;
+    }
+    card.classList.add("show");
     list.innerHTML = chatMsgs.map((m) => `<div class="chat-row"><span class="chat-user">${m.user}</span>${m.text}</div>`).join("");
   }
 
+  function pushChat(user, text) {
+    if (!ALLOW("chat")) return;
+    const maxMsgs = Math.max(1, Math.min(50, STYLE.chat_max_msgs || 12));
+    const entry = { user, text, ts: Date.now() };
+    chatMsgs.push(entry);
+    while (chatMsgs.length > maxMsgs) chatMsgs.shift();
+    renderChatList();
+    const hideSecs = Number(STYLE.chat_hide_secs ?? 25);
+    if (hideSecs > 0) {
+      setTimeout(() => {
+        const idx = chatMsgs.indexOf(entry);
+        if (idx !== -1) {
+          chatMsgs.splice(idx, 1);
+          renderChatList();
+        }
+      }, hideSecs * 1000);
+    }
+  }
+
   function handleEvent(e) {
-    if (e.kind === "style") applyStyle(e.style);
+    if (e.kind === "style") {
+      if (!e.tag || e.tag === "all" || e.tag === ONLY) applyStyle(e.style);
+    }
     else if (e.kind === "audio") { if (ONLY === "audio") { audioQueue.push(e.text); playNextAudio(); } }
     else if (e.kind === "stop_audio") { if (ONLY === "audio") stopAllAudio(); }
     else if (e.kind === "tts") { if (ALLOW("tts")) { document.getElementById("ttsText").textContent = e.text; document.getElementById("ttsCard").classList.add("show"); } }
@@ -867,7 +896,8 @@ const WIDGET_HTML: &str = r##"<!doctype html>
 
   // Hydrate immediately from latest snapshot
   fetch("/api/state").then((r) => r.json()).then((st) => {
-    applyStyle(st.style);
+    const ov = (st.per_widget && ONLY && st.per_widget[ONLY]) ? st.per_widget[ONLY] : st.style;
+    applyStyle({ ...(st.style || {}), ...(ov || {}) });
     if (st.goal) renderGoal(st.goal);
     if (st.poll) renderPoll(st.poll);
     if (ONLY === "counter") renderCounters(st.counters);
@@ -1380,8 +1410,27 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     <section id="tab-studio" class="page">
       <div class="grid2">
         <div class="card">
-          <h2>Look (Ortak Gorunum)</h2>
-          <p class="hint">Buradaki tema, renk, font ve konum ayarlari tum OBS overlay widget'larina aninda uygulanir.</p>
+          <h2>Look (Overlay Ayarlari)</h2>
+          <p class="hint">Her overlay icin ayri renk, boyut, konum, animasyon ve font ayarla.</p>
+          <label>Duzenlenen Overlay</label>
+          <select id="editTarget" onchange="onSelectEditTarget()">
+            <option value="all">Tumu (Genel Varsayilan)</option>
+            <option value="tts">Canli TTS (/tts)</option>
+            <option value="chat">Chat Overlay (/chat)</option>
+            <option value="donation">Bagis Overlay (/donation)</option>
+            <option value="alert">Stream Alerts (/alert)</option>
+            <option value="poll">Anket (/poll)</option>
+            <option value="goal">Hedef (/goal)</option>
+            <option value="latest">Latest Follow/Sub (/latest)</option>
+            <option value="feed">Event List (/feed)</option>
+            <option value="ticker">Event Ticker (/ticker)</option>
+            <option value="counter">Sayaclar (/counter)</option>
+            <option value="timer">Subathon / Sayac (/timer)</option>
+            <option value="emote-wall">Emote Wall (/emote-wall)</option>
+          </select>
+          <div class="row" style="margin-top:8px">
+            <button class="btn" style="flex:1" onclick="resetWidgetStyle()">Varsayilana Sifirla</button>
+          </div>
           <label>Stil Sablonu</label>
           <select id="preset">
             <option value="clean">Clean</option><option value="glass">Glass</option><option value="bare">Bare</option><option value="block">Block</option><option value="pill">Pill</option>
@@ -1414,7 +1463,11 @@ const STUDIO_HTML: &str = r##"<!doctype html>
           <select id="anim_dir"><option value="up">Yukari</option><option value="down">Asagi</option><option value="left">Soldan</option><option value="right">Sagdan</option><option value="fade">Soluklasma</option></select>
           <label>Bildirim Suresi (sn) <span id="durVal">5s</span></label>
           <input id="alert_duration_secs" type="range" min="2" max="15" value="5" />
-          <div style="margin-top:10px"><button class="btn primary" style="width:100%" onclick="saveStyle()">OBS'e Canli Uygula</button></div>
+          <label>Chat Mesaj Suresi (sn, 0=hep) <span id="chatHideVal">25s</span></label>
+          <input id="chat_hide_secs" type="range" min="0" max="120" step="5" value="25" />
+          <label>Chat Maks Mesaj <span id="chatMaxVal">12</span></label>
+          <input id="chat_max_msgs" type="range" min="1" max="30" value="12" />
+          <div style="margin-top:10px"><button class="btn primary" style="width:100%" onclick="saveStyle()">Secili Overlay'e Uygula</button></div>
         </div>
         <div style="display:flex;flex-direction:column;gap:12px">
           <div class="card">
@@ -1870,12 +1923,51 @@ const STUDIO_HTML: &str = r##"<!doctype html>
      <button class="btn" onclick="document.getElementById('pv').src='${path}';document.getElementById('previewRoute').value='${path}'">Onizle</button></div></div>`
   ).join("");
 
+  let styleCache = { style: null, per_widget: {} };
+  function fillStyleForm(s) {
+    if (!s) return;
+    if (s.preset) document.getElementById("preset").value = s.preset;
+    if (s.accent) { document.getElementById("accent").value = s.accent; document.getElementById("accentVal").textContent = s.accent; }
+    if (s.text_color) document.getElementById("text_color").value = s.text_color;
+    if (typeof s.bg_opacity === "number") { document.getElementById("bg_opacity").value = s.bg_opacity; document.getElementById("opVal").textContent = Math.round(s.bg_opacity * 100) + "%"; }
+    if (s.font) document.getElementById("font").value = s.font;
+    if (s.font_size) { document.getElementById("font_size").value = s.font_size; document.getElementById("fsVal").textContent = s.font_size + "px"; }
+    if (s.size_pct) { document.getElementById("size_pct").value = s.size_pct; document.getElementById("szVal").textContent = s.size_pct + "%"; }
+    if (typeof s.radius === "number") { document.getElementById("radius").value = s.radius; document.getElementById("radVal").textContent = s.radius + "px"; }
+    if (s.position) document.getElementById("position").value = s.position;
+    if (s.animation) document.getElementById("animation").value = s.animation;
+    if (s.anim_dir) document.getElementById("anim_dir").value = s.anim_dir;
+    if (s.alert_duration_secs) { document.getElementById("alert_duration_secs").value = s.alert_duration_secs; document.getElementById("durVal").textContent = s.alert_duration_secs + "s"; }
+    if (typeof s.chat_hide_secs === "number") { document.getElementById("chat_hide_secs").value = s.chat_hide_secs; document.getElementById("chatHideVal").textContent = s.chat_hide_secs + "s"; }
+    if (s.chat_max_msgs) { document.getElementById("chat_max_msgs").value = s.chat_max_msgs; document.getElementById("chatMaxVal").textContent = s.chat_max_msgs; }
+  }
+  function loadStyleCache() {
+    fetch("/api/state").then((r) => r.json()).then((st) => {
+      styleCache = { style: st.style || {}, per_widget: st.per_widget || {} };
+      const t = document.getElementById("editTarget").value;
+      fillStyleForm(t !== "all" && styleCache.per_widget[t] ? styleCache.per_widget[t] : styleCache.style);
+    }).catch(() => {});
+  }
+  function onSelectEditTarget() {
+    const t = document.getElementById("editTarget").value;
+    const route = t === "all" ? "/" : `/${t}`;
+    document.getElementById("previewRoute").value = route;
+    document.getElementById("pv").src = route;
+    fillStyleForm(t !== "all" && styleCache.per_widget[t] ? styleCache.per_widget[t] : styleCache.style);
+  }
+  function resetWidgetStyle() {
+    const t = document.getElementById("editTarget").value;
+    if (t === "all") return;
+    fetch("/api/style", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ widget: t, reset: true }) })
+      .then(() => { delete styleCache.per_widget[t]; fillStyleForm(styleCache.style); });
+  }
   function readStyle() {
     return {
+      widget: document.getElementById("editTarget").value,
       preset: document.getElementById("preset").value,
       accent: document.getElementById("accent").value,
       text_color: document.getElementById("text_color").value,
-      bg_color: "#0c1012",
+      bg_color: "#171715",
       bg_opacity: parseFloat(document.getElementById("bg_opacity").value),
       font: document.getElementById("font").value,
       font_size: parseInt(document.getElementById("font_size").value, 10),
@@ -1885,12 +1977,14 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       animation: document.getElementById("animation").value,
       anim_dir: document.getElementById("anim_dir").value,
       alert_duration_secs: parseInt(document.getElementById("alert_duration_secs").value, 10),
+      chat_hide_secs: parseInt(document.getElementById("chat_hide_secs").value, 10),
+      chat_max_msgs: parseInt(document.getElementById("chat_max_msgs").value, 10),
       goal_auto_raise: false,
       goal_show_percent: true,
       show_popup: true,
     };
   }
-  ["accent","bg_opacity","font_size","size_pct","radius","alert_duration_secs"].forEach((id) => {
+  ["accent","bg_opacity","font_size","size_pct","radius","alert_duration_secs","chat_hide_secs","chat_max_msgs"].forEach((id) => {
     document.getElementById(id).addEventListener("input", () => {
       document.getElementById("accentVal").textContent = document.getElementById("accent").value;
       document.getElementById("opVal").textContent = Math.round(document.getElementById("bg_opacity").value * 100) + "%";
@@ -1898,6 +1992,8 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       document.getElementById("szVal").textContent = document.getElementById("size_pct").value + "%";
       document.getElementById("radVal").textContent = document.getElementById("radius").value + "px";
       document.getElementById("durVal").textContent = document.getElementById("alert_duration_secs").value + "s";
+      document.getElementById("chatHideVal").textContent = document.getElementById("chat_hide_secs").value + "s";
+      document.getElementById("chatMaxVal").textContent = document.getElementById("chat_max_msgs").value;
       saveStyle();
     });
   });
@@ -1905,8 +2001,12 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     document.getElementById(id).addEventListener("change", saveStyle);
   });
   function saveStyle() {
-    fetch("/api/style", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(readStyle()) });
+    const payload = readStyle();
+    if (payload.widget && payload.widget !== "all") styleCache.per_widget[payload.widget] = payload;
+    else styleCache.style = payload;
+    fetch("/api/style", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   }
+  loadStyleCache();
   function fireTest(kind) {
     fetch("/api/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind }) });
   }
@@ -2057,9 +2157,37 @@ pub async fn run_overlay_server(
                         let _ = stream.write_all(header.as_bytes()).await;
                         let _ = stream.write_all(json.as_bytes()).await;
                     } else if method == "POST" && path == "/api/style" {
-                        if let Ok(style) = serde_json::from_str::<OverlayStyle>(body_str) {
-                            snap.lock().unwrap().style = style.clone();
-                            let _ = tx.send(OverlayEvent::style_state(style));
+                        let v: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+                        let widget = v
+                            .get("widget")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("all")
+                            .trim()
+                            .to_lowercase();
+                        let is_reset = v
+                            .get("reset")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        if is_reset && !widget.is_empty() && widget != "all" {
+                            let base_style = {
+                                let mut s = snap.lock().unwrap();
+                                s.per_widget.remove(&widget);
+                                s.style.clone()
+                            };
+                            let mut ev = OverlayEvent::style_state(base_style);
+                            ev.tag = Some(widget);
+                            let _ = tx.send(ev);
+                        } else if let Ok(style) = serde_json::from_value::<OverlayStyle>(v) {
+                            let target = if widget.is_empty() || widget == "all" {
+                                snap.lock().unwrap().style = style.clone();
+                                "all".to_string()
+                            } else {
+                                snap.lock().unwrap().per_widget.insert(widget.clone(), style.clone());
+                                widget
+                            };
+                            let mut ev = OverlayEvent::style_state(style);
+                            ev.tag = Some(target);
+                            let _ = tx.send(ev);
                         }
                         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
                     } else if method == "POST" && path == "/api/goal" {
