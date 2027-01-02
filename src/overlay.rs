@@ -220,6 +220,7 @@ pub struct OverlayStyle {
     pub show_popup: bool,
     pub chat_hide_secs: u32,
     pub chat_max_msgs: u32,
+    pub chat_show_time: bool,
 }
 
 impl Default for OverlayStyle {
@@ -243,6 +244,7 @@ impl Default for OverlayStyle {
             show_popup: true,
             chat_hide_secs: 25,
             chat_max_msgs: 12,
+            chat_show_time: false,
         }
     }
 }
@@ -486,6 +488,8 @@ struct OverlaySnapshot {
     latest: OverlayLatest,
     timer: OverlayTimer,
     recent_events: VecDeque<String>,
+    #[serde(skip_serializing)]
+    webhook_log: VecDeque<serde_json::Value>,
 }
 
 const WIDGET_HTML: &str = r##"<!doctype html>
@@ -954,13 +958,18 @@ const WIDGET_HTML: &str = r##"<!doctype html>
       return;
     }
     card.classList.add("show");
-    list.innerHTML = chatMsgs.map((m) => `<div class="chat-row"><span class="chat-user">${m.user}</span>${m.text}</div>`).join("");
+    list.innerHTML = chatMsgs.map((m) => {
+      const ts = STYLE.chat_show_time && m.time ? `<span style="font-family:var(--mono);font-size:10px;color:var(--muted);margin-right:6px">${m.time}</span>` : "";
+      return `<div class="chat-row">${ts}<span class="chat-user">${m.user}</span>${m.text}</div>`;
+    }).join("");
   }
 
   function pushChat(user, text) {
     if (!ALLOW("chat")) return;
     const maxMsgs = Math.max(1, Math.min(50, STYLE.chat_max_msgs || 12));
-    const entry = { user, text, ts: Date.now() };
+    const d = new Date();
+    const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    const entry = { user, text, ts: Date.now(), time };
     chatMsgs.push(entry);
     while (chatMsgs.length > maxMsgs) chatMsgs.shift();
     renderChatList();
@@ -1417,7 +1426,10 @@ const STUDIO_HTML: &str = r##"<!doctype html>
         <div class="card" style="display:flex;flex-direction:column">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
             <h2 style="margin:0">Canli Chat &amp; TTS Akisi</h2>
-            <span class="pill" id="liveBadge">Hazir</span>
+            <div class="row">
+              <button class="btn" style="padding:4px 10px;font-size:11px" onclick="document.getElementById('chatFeed').innerHTML=''">Akisi Temizle</button>
+              <span class="pill" id="liveBadge">Hazir</span>
+            </div>
           </div>
           <p class="hint-top">Su an okunan mesaji ve Kick sohbetinden (ana + ortak yayin) dusen canli akisi gosterir.</p>
           <div id="nowSpeaking" class="fmsg" style="border-color:var(--accent);margin-bottom:10px">Sessiz — mesaj bekleniyor</div>
@@ -1570,6 +1582,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
           <input id="chat_hide_secs" type="range" min="0" max="120" step="5" value="25" />
           <label>Chat Maks Mesaj <span id="chatMaxVal">12</span></label>
           <input id="chat_max_msgs" type="range" min="1" max="30" value="12" />
+          <label class="chk"><input id="chat_show_time" type="checkbox" onchange="saveStyle()" /> Chat mesajlarinda saat goster (SS:DD)</label>
           <div style="margin-top:10px"><button class="btn primary" style="width:100%" onclick="saveStyle()">Secili Overlay'e Uygula</button></div>
         </div>
         <div style="display:flex;flex-direction:column;gap:12px">
@@ -1699,6 +1712,11 @@ const STUDIO_HTML: &str = r##"<!doctype html>
           </div>
           <label class="chk"><input id="whOv" type="checkbox" checked /> Overlay'de goster (/donation veya /alert)</label>
           <button class="btn primary" style="width:100%;margin-top:6px" onclick="addWebhookTpl()">Sablon Ekle</button>
+          <div class="row" style="justify-content:space-between;margin-top:14px">
+            <h2 style="margin:0">Son Webhook Kayitlari</h2>
+            <button class="btn" style="padding:3px 9px;font-size:10.5px" onclick="loadWebhookLog()">Yenile</button>
+          </div>
+          <div id="whLogBox" style="display:flex;flex-direction:column;gap:6px;margin-top:6px;max-height:160px;overflow-y:auto"></div>
         </div>
         <div class="card">
           <div class="row" style="justify-content:space-between;margin-bottom:8px">
@@ -1888,14 +1906,25 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     renderWhTemplates();
     pushPatch({ webhook_templates: whTemplates });
   }
+  function loadWebhookLog() {
+    fetch("/api/webhook-log").then((r) => r.json()).then((rows) => {
+      const box = document.getElementById("whLogBox");
+      if (!box) return;
+      if (!rows.length) { box.innerHTML = `<div class="hint-top">Henuz istek gelmedi.</div>`; return; }
+      box.innerHTML = rows.slice(0, 10).map((r) =>
+        `<div class="fmsg" style="font-size:11px;font-family:var(--font-mono);padding:6px 10px"><b>${r.time || ""}</b> ${r.path || ""} -> ${r.event || "*"}</div>`
+      ).join("");
+    }).catch(() => {});
+  }
   function testWebhook() {
     fetch("/api/webhook", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: document.getElementById("donJsonBox").value,
-    });
+    }).then(() => setTimeout(loadWebhookLog, 250));
     document.getElementById("revStatus").textContent = "Webhook gonderildi.";
   }
+  loadWebhookLog();
   function saveAlertCfg() {
     pushPatch({
       follow_alert: {
@@ -2098,6 +2127,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
     if (s.alert_duration_secs) { document.getElementById("alert_duration_secs").value = s.alert_duration_secs; document.getElementById("durVal").textContent = s.alert_duration_secs + "s"; }
     if (typeof s.chat_hide_secs === "number") { document.getElementById("chat_hide_secs").value = s.chat_hide_secs; document.getElementById("chatHideVal").textContent = s.chat_hide_secs + "s"; }
     if (s.chat_max_msgs) { document.getElementById("chat_max_msgs").value = s.chat_max_msgs; document.getElementById("chatMaxVal").textContent = s.chat_max_msgs; }
+    document.getElementById("chat_show_time").checked = !!s.chat_show_time;
   }
   function loadStyleCache() {
     fetch("/api/state").then((r) => r.json()).then((st) => {
@@ -2137,6 +2167,7 @@ const STUDIO_HTML: &str = r##"<!doctype html>
       alert_duration_secs: parseInt(document.getElementById("alert_duration_secs").value, 10),
       chat_hide_secs: parseInt(document.getElementById("chat_hide_secs").value, 10),
       chat_max_msgs: parseInt(document.getElementById("chat_max_msgs").value, 10),
+      chat_show_time: document.getElementById("chat_show_time").checked,
       goal_auto_raise: false,
       goal_show_percent: true,
       show_popup: true,
@@ -2194,11 +2225,17 @@ pub async fn run_overlay_server(
     action_tx: tokio::sync::mpsc::UnboundedSender<WebAction>,
     app_state: Arc<Mutex<WebAppState>>,
     audio_store: AudioStore,
+    initial_style: OverlayStyle,
+    initial_per_widget: std::collections::HashMap<String, OverlayStyle>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr).await?;
-    let snapshot = Arc::new(Mutex::new(OverlaySnapshot::default()));
+    let snapshot = Arc::new(Mutex::new(OverlaySnapshot {
+        style: initial_style,
+        per_widget: initial_per_widget,
+        ..OverlaySnapshot::default()
+    }));
     info!("OBS Overlay & Studio running at http://{addr} (studio: http://{addr}/studio)");
 
     // Track broadcast events inside snapshot so late-joining OBS sources hydrate immediately.
@@ -2299,6 +2336,39 @@ pub async fn run_overlay_server(
                         } else {
                             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                         }
+                    } else if path == "/api/health" {
+                        let (chatroom_id, muted, audio_ov, tpl_cnt, clip_buf) = {
+                            let a = app_state.lock().unwrap();
+                            let ex = &a.extra;
+                            (
+                                a.chatroom_id,
+                                a.muted,
+                                ex.get("audio_overlay_only").and_then(|v| v.as_bool()).unwrap_or(false),
+                                ex.get("webhook_templates").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+                                ex.get("clip_buffering").and_then(|v| v.as_bool()).unwrap_or(false),
+                            )
+                        };
+                        let ov_cnt = snap.lock().unwrap().per_widget.len();
+                        let json = serde_json::json!({
+                            "ok": true,
+                            "chat_connected": chatroom_id.is_some(),
+                            "chatroom_id": chatroom_id,
+                            "tts_muted": muted,
+                            "audio_overlay_only": audio_ov,
+                            "clip_buffering": clip_buf,
+                            "webhook_templates_count": tpl_cnt,
+                            "overlay_overrides_count": ov_cnt,
+                        })
+                        .to_string();
+                        let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", json.len());
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(json.as_bytes()).await;
+                    } else if path == "/api/webhook-log" {
+                        let rows: Vec<serde_json::Value> = snap.lock().unwrap().webhook_log.iter().cloned().collect();
+                        let json = serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_string());
+                        let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", json.len());
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(json.as_bytes()).await;
                     } else if path == "/api/app" {
                         let json = serde_json::to_string(&*app_state.lock().unwrap()).unwrap_or_else(|_| "{}".to_string());
                         let header = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", json.len());
@@ -2333,8 +2403,23 @@ pub async fn run_overlay_server(
                                 s.style.clone()
                             };
                             let mut ev = OverlayEvent::style_state(base_style);
-                            ev.tag = Some(widget);
+                            ev.tag = Some(widget.clone());
                             let _ = tx.send(ev);
+                            let _ = action_tx.send(WebAction {
+                                action: "save_overlay_style".to_string(),
+                                text: String::new(),
+                                channel: String::new(),
+                                chatroom_id: None,
+                                scene: String::new(),
+                                muted: None,
+                                speed: None,
+                                tts_volume: None,
+                                delay_seconds: None,
+                                read_username: None,
+                                greeter_enabled: None,
+                                ducking_enabled: None,
+                                settings: serde_json::json!({ "widget": widget, "reset": true }),
+                            });
                         } else if let Ok(style) = serde_json::from_value::<OverlayStyle>(v) {
                             let target = if widget.is_empty() || widget == "all" {
                                 snap.lock().unwrap().style = style.clone();
@@ -2343,9 +2428,24 @@ pub async fn run_overlay_server(
                                 snap.lock().unwrap().per_widget.insert(widget.clone(), style.clone());
                                 widget
                             };
-                            let mut ev = OverlayEvent::style_state(style);
-                            ev.tag = Some(target);
+                            let mut ev = OverlayEvent::style_state(style.clone());
+                            ev.tag = Some(target.clone());
                             let _ = tx.send(ev);
+                            let _ = action_tx.send(WebAction {
+                                action: "save_overlay_style".to_string(),
+                                text: String::new(),
+                                channel: String::new(),
+                                chatroom_id: None,
+                                scene: String::new(),
+                                muted: None,
+                                speed: None,
+                                tts_volume: None,
+                                delay_seconds: None,
+                                read_username: None,
+                                greeter_enabled: None,
+                                ducking_enabled: None,
+                                settings: serde_json::json!({ "widget": target, "reset": false, "style": style }),
+                            });
                         }
                         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
                     } else if method == "POST" && path == "/api/goal" {
@@ -2385,6 +2485,19 @@ pub async fn run_overlay_server(
                             .unwrap_or("")
                             .trim()
                             .to_lowercase();
+                        {
+                            let mut s = snap.lock().unwrap();
+                            let ts = chrono::Local::now().format("%H:%M:%S").to_string();
+                            s.webhook_log.push_front(serde_json::json!({
+                                "time": ts,
+                                "path": path,
+                                "event": if ev_name.is_empty() { "*" } else { &ev_name },
+                                "payload": v,
+                            }));
+                            while s.webhook_log.len() > 25 {
+                                s.webhook_log.pop_back();
+                            }
+                        }
                         if ev_name == "donation" || path == "/api/donation" {
                             let sender = v.get("sender").and_then(serde_json::Value::as_str).unwrap_or("Bir izleyici").trim().to_string();
                             let amount = v.get("amount").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();

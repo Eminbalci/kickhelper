@@ -186,7 +186,7 @@ enum BackendCmd {
     Disconnect,
     Speak(TtsJob),
     Skip,
-    StartOverlay(u16),
+    StartOverlay(u16, OverlayStyle, HashMap<String, OverlayStyle>),
     StopOverlay,
     OverlayAlert(OverlayEvent),
     ObsSaveReplay { port: u16, password: String },
@@ -362,6 +362,7 @@ struct SavedSession {
     soundboard_perms: RolePermissions,
     overlay_port: u16,
     overlay_style: OverlayStyle,
+    overlay_per_widget: HashMap<String, OverlayStyle>,
     mute_hotkey_vk: u16,
     skip_hotkey_vk: u16,
 }
@@ -468,6 +469,7 @@ impl Default for SavedSession {
             soundboard_perms: RolePermissions::default(),
             overlay_port: 8790,
             overlay_style: OverlayStyle::default(),
+            overlay_per_widget: HashMap::new(),
             mute_hotkey_vk: 0x78, // F9
             skip_hotkey_vk: 0x79, // F10
         }
@@ -791,6 +793,7 @@ struct KickTtsApp {
     // Growth features state
     overlay_port: u16,
     overlay_style: OverlayStyle,
+    overlay_per_widget: HashMap<String, OverlayStyle>,
     mute_hotkey_vk: u16,
     skip_hotkey_vk: u16,
     overlay_running: bool,
@@ -1036,7 +1039,11 @@ impl KickTtsApp {
                 prefix: saved.costream_prefix,
             });
         }
-        let _ = cmd_tx.send(BackendCmd::StartOverlay(saved.overlay_port));
+        let _ = cmd_tx.send(BackendCmd::StartOverlay(
+            saved.overlay_port,
+            saved.overlay_style.clone(),
+            saved.overlay_per_widget.clone(),
+        ));
 
         let clip_cfg = ClipRecorderConfig {
             buffer_seconds: saved.clip_buffer_seconds.clamp(5, 60),
@@ -1119,6 +1126,7 @@ impl KickTtsApp {
             pending_clips: Vec::new(),
             overlay_port: saved.overlay_port,
             overlay_style: saved.overlay_style,
+            overlay_per_widget: saved.overlay_per_widget,
             mute_hotkey_vk: saved.mute_hotkey_vk,
             skip_hotkey_vk: saved.skip_hotkey_vk,
             overlay_running: false,
@@ -1333,6 +1341,7 @@ impl KickTtsApp {
             soundboard_perms: self.soundboard_perms,
             overlay_port: self.overlay_port,
             overlay_style: self.overlay_style.clone(),
+            overlay_per_widget: self.overlay_per_widget.clone(),
             mute_hotkey_vk: self.mute_hotkey_vk,
             skip_hotkey_vk: self.skip_hotkey_vk,
         }
@@ -1692,6 +1701,32 @@ impl KickTtsApp {
                 self.windows_autostart = enabled;
                 set_windows_autostart(enabled);
                 self.sync_web_state();
+            }
+            "save_overlay_style" => {
+                if let Some(obj) = act.settings.as_object() {
+                    let widget = obj
+                        .get("widget")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("all")
+                        .trim()
+                        .to_lowercase();
+                    let is_reset = obj
+                        .get("reset")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if is_reset && !widget.is_empty() && widget != "all" {
+                        self.overlay_per_widget.remove(&widget);
+                    } else if let Some(sv) = obj.get("style") {
+                        if let Ok(style) = serde_json::from_value::<OverlayStyle>(sv.clone()) {
+                            if widget.is_empty() || widget == "all" {
+                                self.overlay_style = style;
+                            } else {
+                                self.overlay_per_widget.insert(widget, style);
+                            }
+                        }
+                    }
+                    self.persist_session();
+                }
             }
             "costream_sync" => {
                 if let Some(obj) = act.settings.as_object() {
@@ -3639,7 +3674,7 @@ async fn run_backend(
                 let _ = overlay_tx.send(OverlayEvent::new("stop_audio", ""));
                 let _ = overlay_tx.send(OverlayEvent::new("idle", ""));
             }
-            BackendCmd::StartOverlay(port) => {
+            BackendCmd::StartOverlay(port, init_style, init_per_widget) => {
                 if let Some(tx) = overlay_shutdown.take() {
                     let _ = tx.send(true);
                 }
@@ -3752,7 +3787,7 @@ async fn run_backend(
                             "obs_save_replay" | "obs_start_replay" | "obs_set_scene"
                             | "update_settings" | "clip_start" | "clip_stop" | "clip_save"
                             | "clip_calibrate" | "set_autostart" | "refresh_token"
-                            | "costream_sync" => {
+                            | "costream_sync" | "save_overlay_style" => {
                                 let _ = act_ui.send(UiMsg::WebActionPatch(act));
                             }
                             "webhook_dispatch" => {
@@ -3896,8 +3931,17 @@ async fn run_backend(
                 });
 
                 tokio::spawn(async move {
-                    if let Err(err) =
-                        run_overlay_server(port, o_tx, act_tx, app_state_arc, srv_audio_store, rx).await
+                    if let Err(err) = run_overlay_server(
+                        port,
+                        o_tx,
+                        act_tx,
+                        app_state_arc,
+                        srv_audio_store,
+                        init_style,
+                        init_per_widget,
+                        rx,
+                    )
+                    .await
                     {
                         let _ = o_ui.send(UiMsg::OverlayStatus(false, format!("Hata: {err}")));
                         o_ctx.request_repaint();
